@@ -64,7 +64,8 @@ function M.onUpdate(dtReal, dtSim)
   timer = timer + dtSim
   if state == 'settle' and timer > (t.settle or 1.5) then
     local veh = getObjectByID(t.veh or vehId)
-    veh:queueLuaCommand('if gmsProbeReload then extensions.unload("gmsProbe") end; gmsProbeReload = false; extensions.load("gmsProbe"); gmsProbe.start(' .. serialize(t.run) .. ')')
+    local ext = t.ext or "gmsProbe"
+    veh:queueLuaCommand("extensions.load(\"" .. ext .. "\"); " .. ext .. ".start(" .. serialize(t.run) .. ")")
     state, timer = 'running', 0
   elseif state == 'running' then
     if FS:fileExists(file(t)) then

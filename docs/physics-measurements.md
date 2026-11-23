@@ -380,10 +380,24 @@ The **Wheel at speed** tab combines the measured rules for a single tire rolling
 - **Grip:** μ(slip speed) × the weight on the hard ground.
 
 Example: a 400 kg wheel, 0.7 m × 0.22 m, at 10% slip on `GLAMIS_SAND`:
-- **Buoyancy** carries about 1.8 kN of the wheel's 3.9 kN, so about 46% of the load is not available for grip.
+- **Buoyancy** carries about 1.8 kN of the wheel's 3.9 kN, so the model takes about 46% of the load off the hard ground. Real vehicles lose roughly half that much grip, because of tire load sensitivity (see the check below).
 - **Drag** is about 7% of the weight at 18 km/h and about 11% at 108 km/h.
 
-This is a prediction. Real tires deform, have sidewall and tread triangles at various angles, and use load-sensitive friction. Checking it against a real vehicle is listed below.
+This is a prediction. Real tires deform, have sidewall and tread triangles at various angles, and use load-sensitive friction.
+
+**Checked against real vehicles** (racetruck tt1_unlimited and utv turbo; details in [groundmodel-design-guide.md](groundmodel-design-guide.md)):
+
+| Fluid drag at 5 m/s, depth 0.1 | Racetruck measured | Model | UTV measured | Model |
+|---|---:|---:|---:|---:|
+| ρ 25000, K 6700, n 0.25, a 0.5 | 1705 N | 1393 N | 1039 N | 946 N |
+| same, a 0 | 2054 N | 1858 N | 1317 N | 1261 N |
+| same, a 1 | 1373 N | 929 N | 772 N | 631 N |
+| same, K 13400 | 2883 N | 2787 N | 1658 N | 1892 N |
+| same, ρ 1000 | 1336 N | 1393 N | 971 N | 946 N |
+| sinkage at depth 0.3 | 0.162 m | 0.18 m | 0.102 m | 0.117 m |
+
+- **Drag and sinkage:** at depth 0.1 the model is within about ±20%, apart from the truck's anisotropy-1 case (about 1.5× too low). At depth 0.06–0.08 it over-predicts drag by 1.1–1.8×, most at high speed.
+- **Grip loss from buoyancy:** the model over-predicts it by about 2×, because tire load sensitivity raises μ as the load falls. With ρ 25000 at depth 0.1, the UTV's locked-wheel ground μ fell from 0.745 to 0.488 (ρ 1000 → 25000), where the model's ground share predicted a much larger drop.
 
 ## Open questions (not tested)
 
@@ -393,4 +407,5 @@ This is a prediction. Real tires deform, have sidewall and tread triangles at va
 - `roughnessCoefficient` was not tested.
 - Tire load sensitivity (`noLoadCoef`, `fullLoadCoef`, `loadSensitivitySlope`) scales grip and was disabled on the probes.
 - Is the stable +0.17 exponent offset and ×1.05 speed scale an engine constant, or an effect of the rigid probe? A test with a real vehicle's tire would settle it.
-- Do the wheel-at-speed predictions (buoyancy taking load off the tire, drag share, lift from anisotropy) match a real vehicle rolling through deep sand or mud?
+- ~~Do the wheel-at-speed predictions match a real vehicle?~~ Checked: see the table above and [groundmodel-design-guide.md](groundmodel-design-guide.md).
+- **Mixed material on the probe strips.** Probe runs on strip 1 above about 10 m/s, and on strip 2 above about 5 m/s, crossed small patches of `GLAMIS_SAND` that weren't overridden (only `GLAMIS_WASH_SAND` and `DIRT_GRASS` were). The friction fits use ≤ 10 m/s and are not affected. High-speed probe points (14–28 m/s) and the floating-box runs `tow_Q*` at 7–10 m/s may include it. The vehicle tests override both sands.

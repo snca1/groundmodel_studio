@@ -501,7 +501,9 @@ end
 
 local function wheelTab(name, p, cp, cmpName)
   wrapped('One tire rolling straight ahead through this ground. Move the speed slider: every value below updates for that speed. '
-    .. 'Predicted from the measured rules (docs/physics-measurements.md); real tires also flex and change with load.')
+    .. 'Predicted from the measured rules. Checked on a racetruck and a UTV: drag within about 20% at 0.1 m depth, '
+    .. 'up to 1.8x too high in shallow sand at speed, and real tires lose about half the grip shown here to buoyancy '
+    .. '(docs/groundmodel-design-guide.md).')
   im.SetNextItemWidth(-160)
   im.SliderFloat('Speed (km/h)', wheelSpeed, 0, 200, '%.0f km/h')
   local speed = wheelSpeed[0] / 3.6

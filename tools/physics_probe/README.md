@@ -9,6 +9,9 @@ This tooling measured the groundmodel friction and fluid behaviour recorded in [
 | `gmsProbe.lua` | `lua/vehicle/extensions/gmsProbe.lua` | Vehicle Lua at physics rate. Modes: `tow` (PI speed hold, logs pull force), `ramp`, `coast`, `log`. Writes `/temp/gms_probe/<name>.json`. |
 | `gmsHarness.lua` | `lua/ge/extensions/gmsHarness.lua` | GE test queue. For each test it overrides the groundmodels under the test strip with `be:setGroundModel`, teleports the probe, starts the run and waits for the result file. `restore()` puts the saved originals back. |
 | `vehicles/gms_*` | `vehicles/gms_*` | Probe vehicles (see the doc for what each one tests). |
+| `gmsVehTow.lua` | `lua/vehicle/extensions/gmsVehTow.lua` | Tows a **real vehicle** at a held speed, in neutral with no brakes, or with `locked = true` (both brakes on). Logs pull force, speed, total wheel load and ride height. Use `pushCount = 100000` to spread the force over every node by mass, which gives no pitch or yaw torque. Run it through the harness with `ext = 'gmsVehTow'`. |
+| `vehdump.lua` | `temp/gms_probe/vehdump.lua` | One-off vehicle dump: mass, wheel loads and tire settings. In vehicle Lua: `loadfile('/temp/gms_probe/vehdump.lua')('tag')`. |
+| `vehtow.py`, `vehcompare.py` | – | Summarise vehicle runs (steady-state window only), and compare candidate groundmodels against a hard-ground baseline. |
 | `make_probe.py`, `make_fin.py` | – | Regenerate probe JBeams. Set `PROBE_H` for box height. |
 | `tow.py`, `fit.py` | – | Summarise tow runs (`python tow.py "tow_A2_*"`) and fit the Stribeck curve. |
 
