@@ -255,9 +255,27 @@ check(math.abs(behavior.friction(p, 0) - 1) < 1e-9, 'friction starts at static f
 check(math.abs(behavior.friction(p, 100) - 0.6) < 1e-6, 'friction settles at sliding friction')
 check(behavior.friction(behavior.params({hydrodynamicFriction = 0.05}), 30) > behavior.friction(behavior.params({hydrodynamicFriction = 0}), 30),
   'hydrodynamic friction raises grip at speed')
-check(behavior.viscousStress(p, 0) == 500, 'shear strength is the resistance at zero speed')
-check(behavior.viscousStress(behavior.params({flowBehaviorIndex = 1.5}), 4) > behavior.viscousStress(behavior.params({flowBehaviorIndex = 0.5}), 4),
+-- Measured in game: effective Stribeck speed = 1.05 x stribeckVelocity x tire stribeckVelMult,
+-- exponent = tire stribeckExponent + 0.17 (docs/physics-measurements.md).
+local node = behavior.contactByKey.node
+check(math.abs(behavior.effectiveStribeckVelocity(p, node) - 4.2) < 1e-9, 'bare nodes use 1.05 x Stribeck velocity')
+check(math.abs(behavior.effectiveStribeckVelocity(p) - 4 * 1.05 * 1.2) < 1e-9, 'default contact is a typical tire (x1.2)')
+check(math.abs(behavior.friction(p, 4.2, node) - (0.6 + 0.4 * math.exp(-1))) < 1e-9, 'friction is 1/e of the way down at the effective Stribeck speed')
+check(behavior.friction(p, 3, 'tire') > behavior.friction(p, 3, node), 'tire multiplier keeps grip to higher slip speeds')
+check(math.abs(behavior.friction(behavior.params({staticFrictionCoefficient = 0.8, slidingFrictionCoefficient = 0.8,
+  hydrodynamicFriction = 0.02, strength = 2}), 10) - 2 * (0.8 + 0.2)) < 1e-9, 'strength scales the hydrodynamic term too')
+check(behavior.transitionSpeed(p) > behavior.transitionSpeed(p, node), 'transition speed depends on the contact')
+-- Fluid: K * v^n drag on surfaces, only with a fluid layer; shear strength has no effect.
+check(behavior.dragStress(p, 0) == 0, 'shear strength adds no drag at zero speed')
+check(behavior.dragStress(behavior.params({defaultDepth = 0}), 3) == 0, 'no fluid drag without a fluid layer')
+local fluid = behavior.params({defaultDepth = 0.5, flowConsistencyIndex = 1000, flowBehaviorIndex = 1, dragAnisotropy = 0.5})
+check(math.abs(behavior.dragStress(fluid, 0.5) - 500) < 1e-9, 'drag stress is K * v^n')
+check(math.abs(behavior.dragStress(fluid, 0.5, 'up') - 250) < 1e-9, 'upward drag is reduced by drag anisotropy')
+check(behavior.dragStress(behavior.params({defaultDepth = 0.5, flowBehaviorIndex = 1.5}), 4) > behavior.dragStress(behavior.params({defaultDepth = 0.5, flowBehaviorIndex = 0.5}), 4),
   'higher flow behavior index gives more drag at speed')
+local floatDepth, grounded = behavior.floatDepth(behavior.params({defaultDepth = 0.5, fluidDensity = 1000}), 80)
+check(math.abs(floatDepth - 0.08) < 1e-9 and not grounded, 'fluid density sets buoyancy: 80 kg/m2 floats 8 cm deep in density 1000')
+check(select(2, behavior.floatDepth(behavior.params({defaultDepth = 0.1, fluidDensity = 100}), 80)), 'too light a fluid lets bodies reach the hard ground')
 check(behavior.params({hydrodnamicFriction = 0.2}).hydrodynamicFriction == 0.2, 'graphs use the legacy friction spelling like the engine')
 check(behavior.summary(behavior.params({defaultDepth = 0})).fluidActive == false, 'zero depth reports no fluid layer')
 

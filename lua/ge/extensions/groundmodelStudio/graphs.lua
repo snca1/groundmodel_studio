@@ -7,7 +7,9 @@ local model = require('ge/extensions/groundmodelStudio/model')
 
 local compareLabel = '(ASPHALT)'
 local frictionRange = im.FloatPtr(20)
-local fluidRange = im.FloatPtr(10)
+local fluidRange = im.FloatPtr(5)
+local floatLoad = im.FloatPtr(150) -- kg per m2 of flat underside, for the floating line
+local contactKey = behavior.defaultContact.key
 local tireRadius = 0.35 -- metres, a typical passenger tire, for the depth diagram
 local samples = 120
 
@@ -32,7 +34,7 @@ local colors
 local function palette()
   colors = {
     current = rgba(1, 0.62, 0.2), compare = rgba(0.45, 0.72, 1),
-    viscous = rgba(0.55, 0.85, 0.45), inertial = rgba(0.85, 0.5, 0.95),
+    upward = rgba(0.85, 0.5, 0.95),
     bg = rgba(0, 0, 0, 0.25), grid = rgba(1, 1, 1, 0.08), axis = rgba(1, 1, 1, 0.35),
     marker = rgba(1, 1, 1, 0.45), text = im.GetColorU321(im.Col_Text), dim = im.GetColorU321(im.Col_TextDisabled),
     fluid = rgba(0.55, 0.38, 0.2, 0.55), ground = rgba(0.35, 0.3, 0.25, 1), tire = rgba(0.85, 0.85, 0.85, 1)
@@ -144,8 +146,9 @@ local function bars(id, rows)
   end
 end
 
--- Cross-section of the fluid layer with a tire for scale.
-local function depthDiagram(id, p, cp, cmpName)
+-- Cross-section of the fluid layer with a tire for scale. The terrain surface is the
+-- fluid top; the hard ground is defaultDepth below it (measured).
+local function depthDiagram(id, p, cp, cmpName, load)
   local width, height = math.max(260, im.GetContentRegionAvail().x), 170
   local origin = im.GetCursorScreenPos()
   im.InvisibleButton(id, vec(width, height))
@@ -157,9 +160,17 @@ local function depthDiagram(id, p, cp, cmpName)
   local groundY = origin.y + height - 12
   local left, right = origin.x + 8, origin.x + width - 8
   im.ImDrawList_AddRectFilled(dl, vec(left, groundY), vec(right, groundY + 10), colors.ground)
+  im.ImDrawList_AddText1(dl, vec(left + 6, groundY - 15), colors.dim, 'hard ground')
   if depth > 0 then
-    im.ImDrawList_AddRectFilled(dl, vec(left, groundY - depth * scale), vec(right, groundY), colors.fluid)
-    im.ImDrawList_AddText1(dl, vec(left + 6, groundY - depth * scale - 16), colors.text, 'This model: ' .. fmt(depth) .. ' m')
+    local top = groundY - depth * scale
+    im.ImDrawList_AddRectFilled(dl, vec(left, top), vec(right, groundY), colors.fluid)
+    im.ImDrawList_AddText1(dl, vec(left + 6, top - 16), colors.text, 'Terrain surface (fluid top), ' .. fmt(depth) .. ' m deep')
+    local sink, grounded = behavior.floatDepth(p, load or 0)
+    if not grounded then
+      local y = top + sink * scale
+      im.ImDrawList_AddLine(dl, vec(left, y), vec(right, y), colors.marker, 1.5)
+      im.ImDrawList_AddText1(dl, vec(right - 8 - im.CalcTextSize('floats here').x, y + 2), colors.marker, 'floats here')
+    end
   end
   if cp then
     local y = groundY - cmpDepth * scale
@@ -197,18 +208,31 @@ local function compareTable(p, cp, cmpName)
 end
 
 local function frictionTab(name, p, cp, cmpName)
-  im.SetNextItemWidth(220)
+  local contact = behavior.contactByKey[contactKey] or behavior.defaultContact
+  im.SetNextItemWidth(260)
+  if im.BeginCombo('Contact', contact.label) then
+    for _, option in ipairs(behavior.contacts) do
+      if im.Selectable1(option.label, option.key == contact.key) then contactKey = option.key; contact = option end
+      if im.IsItemHovered() then im.SetTooltip(option.help) end
+    end
+    im.EndCombo()
+  end
+  im.SameLine()
+  im.SetNextItemWidth(180)
   im.SliderFloat('Max slip speed (m/s)', frictionRange, 2, 60, '%.0f')
-  local series = {{label = name, color = colors.current, thick = 2.5, fn = function(v) return behavior.friction(p, v) end}}
-  if cp then series[#series + 1] = {label = cmpName, color = colors.compare, fn = function(v) return behavior.friction(cp, v) end} end
+  local series = {{label = name, color = colors.current, thick = 2.5, fn = function(v) return behavior.friction(p, v, contact) end}}
+  if cp then series[#series + 1] = {label = cmpName, color = colors.compare, fn = function(v) return behavior.friction(cp, v, contact) end} end
   chart('##frictionChart', 260, {
     xMax = frictionRange[0], xName = 'Slip speed', xUnit = 'm/s', yName = 'Friction coefficient (x strength)', series = series,
-    vmarkers = {{at = p.stribeckVelocity, label = 'Stribeck v'}, {at = behavior.transitionSpeed(p), label = '90% sliding', row = 1}},
+    vmarkers = {{at = behavior.effectiveStribeckVelocity(p, contact), label = 'Stribeck v (effective)'},
+      {at = behavior.transitionSpeed(p, contact), label = '90% sliding', row = 1}},
     hmarkers = {{at = p.strength * p.staticFrictionCoefficient, label = 'static'}, {at = p.strength * p.slidingFrictionCoefficient, label = 'sliding'}}
   })
-  wrapped('Grip at each slip speed: starts at static friction, falls toward sliding friction around the Stribeck velocity, and rises again with hydrodynamic friction.')
+  wrapped(string.format('Grip at each slip speed: starts at static friction, falls toward sliding friction, and rises again with hydrodynamic friction. '
+    .. 'The tire sets the shape: with this contact the drop happens around %.2f x the Stribeck velocity (measured in game). '
+    .. 'Tire load sensitivity is not included.', behavior.stribeckVelScale * contact.velMult))
   im.Spacing()
-  local s, cs = behavior.summary(p), cp and behavior.summary(cp)
+  local s, cs = behavior.summary(p, contact), cp and behavior.summary(cp, contact)
   local rows = {
     {label = name .. ' peak', value = s.peakGrip, color = colors.current},
     {label = name .. ' sliding', value = s.slidingGrip, color = colors.current}
@@ -245,30 +269,38 @@ end
 local function softGroundTab(name, p, cp, cmpName)
   local s = behavior.summary(p)
   if not s.fluidActive then
-    im.TextColored(im.ImVec4(1, 0.75, 0.3, 1), 'Default depth is 0: no fluid layer, so these soft-ground values have no effect.')
+    im.TextColored(im.ImVec4(1, 0.75, 0.3, 1), 'Default depth is 0: no fluid layer. Measured in game: every soft-ground value then has no effect.')
   end
   wrapped(behavior.flowType(p))
   im.SetNextItemWidth(220)
   im.SliderFloat('Max speed (m/s)', fluidRange, 0.5, 30, '%.1f')
   local series = {
-    {label = 'Viscous (yield + K * v^n)', color = colors.viscous, fn = function(v) return behavior.viscousStress(p, v) end},
-    {label = 'Inertial (0.5 * density * v^2)', color = colors.inertial, fn = function(v) return behavior.inertialPressure(p, v) end},
-    {label = name .. ' total', color = colors.current, thick = 2.5, fn = function(v) return behavior.totalResistance(p, v) end}
+    {label = name .. ' down / sideways (K * v^n)', color = colors.current, thick = 2.5, fn = function(v) return behavior.dragStress(p, v) end},
+    {label = name .. ' moving up (x ' .. fmt(behavior.upwardDragFactor(p)) .. ')', color = colors.upward, fn = function(v) return behavior.dragStress(p, v, 'up') end}
   }
-  if cp then series[#series + 1] = {label = cmpName .. ' total', color = colors.compare, fn = function(v) return behavior.totalResistance(cp, v) end} end
+  if cp then series[#series + 1] = {label = cmpName .. ' down / sideways', color = colors.compare, fn = function(v) return behavior.dragStress(cp, v) end} end
   chart('##fluidChart', 240, {
-    xMax = fluidRange[0], xName = 'Speed through fluid', xUnit = 'm/s', yName = 'Resistance (Pa, approximate)', series = series,
-    hmarkers = p.shearStrength > 0 and {{at = p.shearStrength, label = 'yield (shear strength)'}} or nil
+    xMax = fluidRange[0], xName = 'Surface speed through fluid', xUnit = 'm/s', yName = 'Drag stress (Pa = N per m2 of surface)', series = series
   })
-  wrapped('How strongly the surface fluid resists a part moving through it. Shear strength sets a floor, flow consistency scales the viscous curve, flow behavior bends it, and density adds drag that grows with speed squared.')
-  im.Spacing(); im.Separator(); text('Fluid layer depth')
-  depthDiagram('##depthDiagram', p, cp, cmpName)
-  local submerged = math.min(math.max(p.defaultDepth, 0) / (tireRadius * 2), 1)
-  wrapped(string.format('Tire shown: %.2f m diameter. A tire resting on the hard ground would be %.0f%% submerged. Hydrostatic pressure at the bottom: %s Pa.',
-    tireRadius * 2, submerged * 100, fmt(s.hydrostatic)))
+  wrapped('Drag on each m2 of vehicle surface (triangles) pushing through the fluid. Flow consistency scales it and flow behavior bends it. '
+    .. 'Drag anisotropy reduces it only for surfaces moving up. Bare nodes feel no fluid, and fluid density adds no speed drag.')
+  im.Spacing(); im.Separator(); text('Fluid layer depth and buoyancy')
+  im.SetNextItemWidth(220)
+  im.SliderFloat('Floating body load (kg per m2)', floatLoad, 10, 1000, '%.0f')
+  depthDiagram('##depthDiagram', p, cp, cmpName, floatLoad[0])
+  if s.fluidActive then
+    local sink, grounded = behavior.floatDepth(p, floatLoad[0])
+    wrapped(string.format('The hard ground is %s m below the terrain surface; tires and parts without enough buoyant surface sink to it. '
+      .. 'Fluid density gives buoyancy: pressure grows to %s Pa at the bottom. A closed body with %s kg per m2 of flat underside %s.',
+      fmt(p.defaultDepth), fmt(s.hydrostatic), fmt(floatLoad[0]),
+      grounded and 'sinks to the hard ground' or ('floats ' .. fmt(sink * 100) .. ' cm deep')))
+  end
   im.Spacing(); im.Separator(); text('Drag anisotropy')
   im.ProgressBar(math.min(math.max(p.dragAnisotropy, 0), 1), vec(-1, 0), fmt(p.dragAnisotropy))
-  wrapped('Difference between upward and downward drag (typical range 0 to 1). Higher values make parts sliding through the fluid lift or sink more. 0 means drag is the same in both directions.')
+  wrapped(string.format('Surfaces moving up get %.0f%% of the drag; moving down or sideways keeps the full drag. '
+    .. '0 = same both ways, 1 = no upward drag (measured for 0 to 1).', behavior.upwardDragFactor(p) * 100))
+  im.Spacing(); im.Separator(); text('Shear strength: ' .. fmt(p.shearStrength))
+  wrapped('No measurable effect in BeamNG 0.40.4 tests (horizontal or vertical drag, static support).')
 end
 
 -- ctx: {name, kind, data, candidates = {{label, data}}}. Returns nothing.
@@ -296,7 +328,7 @@ function M.draw(ctx)
     im.EndCombo()
   end
   local cp = comparison()
-  im.TextColored(im.ImVec4(0.7, 0.7, 0.7, 1), 'Approximate curves for comparing settings. Vehicle tire settings and the exact engine equations also affect results.')
+  im.TextColored(im.ImVec4(0.7, 0.7, 0.7, 1), 'Curves fitted to in-game measurements (BeamNG 0.40.4). Tire load sensitivity and vehicle setup also affect real grip.')
   if im.BeginTabBar('##behaviorTabs') then
     if im.BeginTabItem('Friction') then frictionTab(name, p, cp, compareLabel); im.EndTabItem() end
     if im.BeginTabItem('Soft ground') then softGroundTab(name, p, cp, compareLabel); im.EndTabItem() end
