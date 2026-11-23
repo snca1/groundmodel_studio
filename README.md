@@ -20,11 +20,11 @@ The extension uses the editor's normal automatic discovery. It has no dependency
 - **Load preset values** replaces an existing model's parameters while keeping its name and aliases.
 - Edit all 15 supported attributes: friction, Stribeck velocity, strength, roughness, depth, skid marks, collision/particle type, density, flow consistency and behavior, drag anisotropy, shear strength, and aliases. Hover a field for what it does, what raising or lowering it changes, its JSON name and its engine default.
 - **Behavior graphs** opens a second window for the selected model, including unsaved edits. It has three tabs, and every chart can be compared with any level or built-in model (default `(ASPHALT)`):
-  - **Friction:** friction against slip speed, with static/sliding levels and Stribeck markers, plus peak and sliding grip bars and a summary table.
-  - **Soft ground:** fluid resistance against speed, split into viscous and inertial parts, a depth cross-section with a tire for scale, and a drag-anisotropy meter.
+  - **Friction:** friction against slip speed for a chosen contact (typical tire, exponent-2 tire, or bare node), with static/sliding levels and Stribeck markers, plus peak and sliding grip bars and a summary table.
+  - **Soft ground:** fluid drag stress against speed (moving down or sideways, and moving up with drag anisotropy), a depth cross-section showing the hard ground, a tire for scale and where a body of a chosen load floats, and a drag-anisotropy meter.
   - **All values:** a side-by-side table with percentage differences.
 
-  Hover a chart to read exact values. The curves are approximations based on BeamNG's parameter descriptions (Stribeck transition with the default tire exponent 1.75, and a yield + consistency × speed^n fluid). They are for comparing settings, not exact engine output.
+  Hover a chart to read exact values. The curves use formulas fitted to in-game measurements in BeamNG.drive 0.40.4; see [docs/physics-measurements.md](docs/physics-measurements.md). Friction follows a Stribeck transition whose speed and sharpness come from the tire's `stribeckVelMult` and `stribeckExponent`. The fluid acts only on vehicle surfaces when the depth is above 0: drag is consistency × speed^n, density sets buoyancy, and shear strength had no measurable effect. Tire load sensitivity and vehicle setup are not included.
 - **Rename** can retain the old name as an alias. Names and aliases are case insensitive and limited to 31 characters.
 - **Advanced: complete JSON definition** allows direct editing and preserves additional attributes already present in files. Click **Use JSON in draft** before saving JSON edits.
 - **Save & apply** validates and writes the changed groundmodel files, then reloads groundmodels and collision. **Reload from disk** can discard drafts after confirmation.
