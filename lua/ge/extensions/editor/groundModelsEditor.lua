@@ -1,0 +1,627 @@
+-- Ground Models Editor: level-local authoring for the BeamNG World Editor.
+local M = {}
+local im = ui_imgui
+local ffi = require('ffi')
+local model = require('ge/extensions/groundModelsEditor/model')
+local storage = require('ge/extensions/groundModelsEditor/storage')
+local usage = require('ge/extensions/groundModelsEditor/usage')
+local graphs = require('ge/extensions/groundModelsEditor/graphs')
+local windowName = 'groundModelsEditor'
+local builtInDialogName = 'Save built-in groundmodel as custom'
+local graphsWindowName = 'groundModelsEditorGraphs'
+local sessions = {}
+local session, selection, widgets
+local mode = 'level'
+local filter = im.ArrayChar(256)
+local onlyUsed = im.BoolPtr(false)
+local usageRefs, usageLevel = {}, nil
+local resolved = {custom = {}, builtIn = {}, missing = {}}
+local message, messageError = '', false
+local dialog, pendingDialog
+local particles = {}
+local rawBuffer
+local rawError
+
+local function text(value) im.TextUnformatted(tostring(value or '')) end
+local function wrapped(value) im.TextWrapped('%s', tostring(value or '')) end
+local function status(value, isError) message, messageError = value or '', isError or false end
+local function tooltip(value)
+  if value and im.IsItemHovered() then
+    im.BeginTooltip()
+    im.PushTextWrapPos(420)
+    im.TextUnformatted(value)
+    im.PopTextWrapPos()
+    im.EndTooltip()
+  end
+end
+local function changedFile(file) return not model.equal(file.data, file.original) end
+local function aliasesOf(data)
+  return type(data) == 'table' and type(data.aliases) == 'table' and data.aliases or {}
+end
+-- builtIn: a base-game model listed under Level models. It is edited in a
+-- scratch copy; the first change asks for a name to save it as a custom model.
+local function selectEntry(file, name, preset, builtIn)
+  selection = {file = file, name = name, preset = preset, builtIn = builtIn or false}
+  widgets, rawBuffer, rawError = nil, nil, nil
+end
+local function clearSelection() selection, widgets, rawBuffer, rawError = nil, nil, nil, nil end
+local function resetScratch()
+  if selection then selection.scratch, selection.baseline = nil, nil end
+  widgets, rawBuffer, rawError = nil, nil, nil
+end
+local function selectedData()
+  if not selection or not session then return nil end
+  if selection.preset then
+    local preset = session.presets[selection.name]
+    if selection.builtIn and type(preset) == 'table' then
+      if not selection.scratch then
+        selection.scratch = model.fromPreset(preset, true)
+        selection.baseline = model.clone(selection.scratch)
+      end
+      return selection.scratch
+    end
+    return preset
+  end
+  return selection.file and selection.file.data[selection.name]
+end
+local function usersOf(file, name, preset)
+  if preset then return resolved.builtIn[name] or {} end
+  return resolved.custom[file] and resolved.custom[file][name] or {}
+end
+local function scanUsage()
+  usageRefs = session and usage.scan(session.levelPath) or {}
+  usageLevel = session and session.levelPath
+end
+local function defaultFile()
+  for _, file in ipairs(session.files) do
+    if file.path == session.defaultPath then return file end
+  end
+  return session.files[1]
+end
+local function syncLevel()
+  local level = storage.levelPath()
+  if not level then session = nil; dialog, pendingDialog = nil, nil; clearSelection(); return end
+  if not session or session.levelPath ~= level then
+    if not sessions[level] then sessions[level] = storage.load(level) end
+    session = sessions[level]
+    dialog, pendingDialog = nil, nil
+    clearSelection()
+    status('')
+  end
+  if usageLevel ~= session.levelPath then scanUsage() end
+end
+local function refresh()
+  if not session then return end
+  local level = session.levelPath
+  sessions[level] = storage.load(level)
+  session = sessions[level]
+  clearSelection()
+  scanUsage()
+  status('Loaded groundmodels from disk.')
+end
+local function nameAvailable(name, exceptFile, exceptName)
+  local valid, err = model.validateName(name)
+  if not valid then return false, err end
+  local upper = name:upper()
+  for _, file in ipairs(session.files) do
+    for key, value in pairs(file.data) do
+      if not (file == exceptFile and key == exceptName) then
+        if tostring(key):upper() == upper then return false, 'A level model already uses this name: ' .. tostring(key) end
+        for _, alias in pairs(aliasesOf(value)) do
+          if type(alias) == 'string' and alias:upper() == upper then
+            return false, 'This name is already an alias of ' .. tostring(key)
+          end
+        end
+      end
+    end
+  end
+  return true
+end
+local function suggestedName(base)
+  base = (base or 'NEW_SURFACE'):gsub('[^%w_%-]', '_'):sub(1, 24)
+  local name, suffix = base, 1
+  while not nameAvailable(name) do
+    suffix = suffix + 1
+    name = base .. '_' .. suffix
+  end
+  return name
+end
+local function openDialog(kind, values)
+  dialog = values or {}
+  dialog.kind = kind
+  dialog.error = nil
+  pendingDialog = true
+end
+local function createDialog(source, base)
+  openDialog('Create groundmodel', {
+    source = source and model.clone(source) or model.defaults(),
+    name = im.ArrayChar(128, suggestedName(base)),
+    file = defaultFile()
+  })
+end
+local function builtInDialog()
+  local aliasesChanged = not model.equal(aliasesOf(selection.scratch), aliasesOf(selection.baseline))
+  openDialog(builtInDialogName, {
+    builtInName = selection.name,
+    source = model.clone(selection.scratch),
+    name = im.ArrayChar(128, suggestedName(selection.name .. '_CUSTOM')),
+    file = defaultFile(),
+    keepAliases = im.BoolPtr(aliasesChanged),
+    users = usersOf(nil, selection.name, true)
+  })
+end
+local function drawUsers(users)
+  if #users == 0 then
+    wrapped('Not referenced by this level\'s terrain materials or level materials.')
+    return
+  end
+  if im.CollapsingHeader1('Used in this level (' .. #users .. ')') then
+    for _, line in ipairs(usage.describe(users)) do wrapped(line) end
+  end
+end
+local function saveAll()
+  local ok, result = storage.save(session)
+  if not ok then status(result, true); return end
+  local reloaded, reloadResult = storage.reload()
+  status(result .. '\n' .. reloadResult, not reloaded)
+end
+local function drawFileCombo(label, file)
+  local result = file
+  if im.BeginCombo(label, file and file.path:match('[^/]+$') or 'Choose a file') then
+    for _, item in ipairs(session.files) do
+      if im.Selectable1(item.path, item == file) then result = item end
+    end
+    im.EndCombo()
+  end
+  return result
+end
+local function collisionNames()
+  particles = {}
+  local ok, lib = pcall(require, 'particles')
+  if not ok then return end
+  for _, item in pairs(lib.getMaterialsParticlesTable() or {}) do
+    if type(item) == 'table' and type(item.name) == 'string' then particles[#particles + 1] = item.name end
+  end
+  table.sort(particles)
+end
+local function buildWidgets(data)
+  widgets = {}
+  for _, field in ipairs(model.fields) do
+    local value = data[field.key]
+    -- The engine still reads this old spelling when the canonical key is absent.
+    if value == nil and field.key == 'hydrodynamicFriction' then value = data.hydrodnamicFriction end
+    if value == nil then value = field.default end
+    if field.kind == 'number' then
+      widgets[field.key] = im.DoublePtr(type(value) == 'number' and value or field.default)
+    elseif field.kind == 'boolean' or field.kind == 'bool' then
+      widgets[field.key] = im.BoolPtr(value == true)
+    elseif field.key == 'collisiontype' then
+      widgets[field.key] = im.ArrayChar(256, type(value) == 'string' and value or '')
+    end
+  end
+  local aliases = {}
+  for _, value in ipairs(aliasesOf(data)) do aliases[#aliases + 1] = tostring(value) end
+  local aliasText = table.concat(aliases, '\n')
+  widgets.aliases = im.ArrayChar(math.max(8192, #aliasText + 1024), aliasText)
+end
+local function drawFields(data, readOnly)
+  if not widgets then buildWidgets(data) end
+  if readOnly then im.BeginDisabled() end
+  local group
+  for _, field in ipairs(model.fields) do
+    if field.key ~= 'aliases' then
+      if group ~= field.group then
+        group = field.group
+        im.Spacing(); im.Separator(); text(group)
+      end
+      im.PushID1(field.key)
+      im.SetNextItemWidth(220)
+      local label = field.label or field.key
+      if field.kind == 'number' then
+        if im.InputDouble(label, widgets[field.key], 0, 0, '%.9g') then
+          data[field.key] = widgets[field.key][0]
+          rawBuffer = nil
+        end
+      elseif field.kind == 'boolean' or field.kind == 'bool' then
+        if im.Checkbox(label, widgets[field.key]) then data[field.key] = widgets[field.key][0]; rawBuffer = nil end
+      elseif field.key == 'collisiontype' then
+        if im.InputText(label, widgets[field.key], im.ArraySize(widgets[field.key])) then
+          local name = ffi.string(widgets[field.key])
+          data[field.key] = name ~= '' and name or 0
+          rawBuffer = nil
+        end
+        tooltip('Particle material name. Leave empty for the engine default (0).')
+        im.SameLine()
+        im.SetNextItemWidth(110)
+        if im.BeginCombo('##particleChoice', 'Choose') then
+          if im.Selectable1('(none)', data[field.key] == 0) then
+            data[field.key], widgets[field.key], rawBuffer = 0, im.ArrayChar(256), nil
+          end
+          for _, name in ipairs(particles) do
+            if im.Selectable1(name, data[field.key] == name) then
+              data[field.key], widgets[field.key], rawBuffer = name, im.ArrayChar(256, name), nil
+            end
+          end
+          im.EndCombo()
+        end
+      end
+      tooltip(model.fieldTooltip(field))
+      im.PopID()
+    end
+  end
+  im.Spacing(); im.Separator(); text('Aliases')
+  if im.InputTextMultiline('##aliases', widgets.aliases, im.ArraySize(widgets.aliases), im.ImVec2(-1, 85)) then
+    local aliases = {}
+    for value in ffi.string(widgets.aliases):gmatch('[^\r\n,]+') do
+      value = value:match('^%s*(.-)%s*$')
+      if value ~= '' then aliases[#aliases + 1] = value end
+    end
+    data.aliases = aliases
+    rawBuffer = nil
+  end
+  tooltip('One alternate material name per line. Commas also separate aliases. Names are case insensitive.')
+  if readOnly then im.EndDisabled() end
+end
+local function drawRaw(data, readOnly)
+  if not im.CollapsingHeader1('Advanced: complete JSON definition') then return end
+  wrapped('Preserves extra attributes in existing files. Only fields supported by your game version affect physics.')
+  if not rawBuffer then
+    local encoded = jsonEncodePretty(data)
+    rawBuffer = im.ArrayChar(math.max(32768, #encoded + 2048), encoded)
+  end
+  if readOnly then im.BeginDisabled() end
+  im.InputTextMultiline('##definition', rawBuffer, im.ArraySize(rawBuffer), im.ImVec2(-1, 230))
+  if im.Button('Use JSON in draft') then
+    local ok, decoded = pcall(jsonDecode, ffi.string(rawBuffer))
+    local errors = ok and type(decoded) == 'table' and model.validateModel(selection.name, decoded) or {'Invalid JSON object.'}
+    if #errors == 0 and selection.builtIn then
+      -- Becomes a change to the scratch copy; drawSelection then asks for a name.
+      selection.scratch = decoded
+      widgets, rawError = nil, nil
+    elseif #errors == 0 then
+      selection.file.data[selection.name] = decoded
+      widgets, rawError = nil, nil
+      status('JSON applied to draft. Save & apply to update the level.')
+    else rawError = table.concat(errors, '\n') end
+  end
+  if readOnly then im.EndDisabled() end
+  if rawError then wrapped(rawError) end
+end
+local function drawSelection()
+  local data = selectedData()
+  if selection and (type(data) ~= 'table' or type(selection.name) ~= 'string') then
+    wrapped('This entry has an invalid model name or definition. Remove it or repair the source JSON file and reload.')
+    if not selection.preset and im.Button('Delete invalid entry...') then
+      openDialog('Delete groundmodel', {name = selection.name, file = selection.file})
+    end
+    return
+  elseif type(data) ~= 'table' then
+    wrapped(mode == 'presets' and 'Choose a base-game preset to inspect its parameters, then copy it into this level.'
+      or 'Select a groundmodel, create a new surface, or use a base-game preset as a starting point.')
+    return
+  end
+  local readOnly = selection.preset and not selection.builtIn
+  if selection.builtIn then
+    text('(' .. selection.name .. ')   Built-in (OEM) groundmodel')
+    wrapped('Defined by the base game in /art/groundmodels.json, so it cannot be changed in place. Edit any value to save your version as a separate custom groundmodel.')
+    if im.Button('Save as custom copy...') then builtInDialog() end
+    im.SameLine()
+    if im.Button('Copy model name') then im.SetClipboardText(selection.name) end
+    drawUsers(usersOf(nil, selection.name, true))
+  elseif selection.preset then
+    text(selection.name)
+    wrapped('Base-game preset (read only). Copies use a new name and omit the preset aliases to avoid changing other surfaces.')
+    if im.Button('Copy preset to level...') then createDialog(model.fromPreset(data), selection.name .. '_CUSTOM') end
+    drawUsers(usersOf(nil, selection.name, true))
+  else
+    text(selection.name .. '   Custom groundmodel')
+    wrapped(selection.file.path)
+    drawUsers(usersOf(selection.file, selection.name, false))
+    if im.Button('Duplicate...') then createDialog(model.fromPreset(data), selection.name .. '_COPY') end
+    im.SameLine()
+    if im.Button('Rename...') then
+      openDialog('Rename groundmodel', {name = im.ArrayChar(128, selection.name), keepAlias = im.BoolPtr(true), oldName = selection.name, file = selection.file})
+    end
+    im.SameLine()
+    if im.Button('Delete...') then openDialog('Delete groundmodel', {name = selection.name, file = selection.file}) end
+    if im.BeginCombo('Load preset values', 'Choose a base-game preset...') then
+      for _, name in ipairs(model.sortedKeys(session.presets)) do
+        if type(session.presets[name]) == 'table' and im.Selectable1(name, false) then
+          openDialog('Replace parameters', {name = name, targetName = selection.name, file = selection.file})
+        end
+      end
+      im.EndCombo()
+    end
+    tooltip('Replaces physics parameters; keeps this model name and aliases.')
+    if session.presets[selection.name] then wrapped('This level definition overrides the base-game model with the same name.') end
+    if im.Button('Copy model name') then im.SetClipboardText(selection.name) end
+    tooltip('Use this name in Terrain Material Library > Ground Model, or as a material groundType.')
+    local legacyFields = {}
+    for _, oldName in ipairs(model.sortedKeys(model.legacyNames)) do
+      if data[oldName] ~= nil then legacyFields[#legacyFields + 1] = oldName end
+    end
+    if #legacyFields > 0 then
+      wrapped('Legacy parameter names: ' .. table.concat(legacyFields, ', ') .. '. Correctly spelled values take priority when both exist.')
+      if data.flowBehaviourIndex ~= nil and data.flowBehaviorIndex == nil then
+        wrapped('Fixing flowBehaviourIndex activates its stored value; the current loader ignores that spelling.')
+      end
+      if im.Button('Fix legacy spellings in draft') then
+        data = model.migrateLegacy(data)
+        selection.file.data[selection.name] = data
+        widgets, rawBuffer, rawError = nil, nil, nil
+        status('Legacy spellings corrected in the draft. Save & apply to update the level.')
+      end
+    end
+  end
+  drawFields(data, readOnly)
+  if not selection.preset then
+    local errors = model.validateModel(selection.name, data)
+    if #errors > 0 then
+      im.TextColored(im.ImVec4(1, 0.45, 0.35, 1), 'Please fix before saving:')
+      for _, err in ipairs(errors) do wrapped(err) end
+    end
+  end
+  drawRaw(data, readOnly)
+  if selection and selection.builtIn and not dialog and not model.equal(selection.scratch, selection.baseline) then
+    builtInDialog()
+  end
+end
+local function drawList()
+  if im.RadioButton1('Level models', mode == 'level') then mode = 'level'; clearSelection() end
+  im.SameLine()
+  if im.RadioButton1('Base presets', mode == 'presets') then mode = 'presets'; clearSelection() end
+  im.SetNextItemWidth(-1)
+  im.InputTextWithHint('##filter', 'Search names / aliases', filter, im.ArraySize(filter))
+  im.Checkbox('Used in level only', onlyUsed)
+  tooltip('Show only groundmodels referenced by this level\'s terrain materials or by materials defined in the level folder.')
+  im.SameLine()
+  if im.Button('Rescan') then scanUsage() end
+  tooltip('Scan the level again, for example after changing a terrain material\'s Ground Model.')
+  local query = ffi.string(filter):lower()
+  local customCount, builtInCount = 0, 0
+  -- Custom (level) models show their plain name; built-in (OEM) models are in parentheses.
+  local function entry(file, name, data, preset, builtIn, users)
+    local displayName = tostring(name)
+    local haystack = displayName:lower()
+    for _, alias in pairs(aliasesOf(data)) do haystack = haystack .. ' ' .. tostring(alias):lower() end
+    if query ~= '' and not haystack:find(query, 1, true) then return end
+    if onlyUsed[0] and #users == 0 then return end
+    if preset then builtInCount = builtInCount + 1 else customCount = customCount + 1 end
+    local selected = selection and selection.name == name and selection.file == file and selection.preset == preset
+      and selection.builtIn == (builtIn or false)
+    local dirty = file and not model.equal(data, file.original[name])
+    local invalid = type(name) ~= 'string' or type(data) ~= 'table'
+    local label = builtIn and ('(' .. displayName .. ')') or displayName
+    local uses = #users > 0 and ('  [' .. #users .. (#users == 1 and ' use]' or ' uses]')) or ''
+    if im.Selectable1(label .. (invalid and ' [invalid]' or '') .. (dirty and ' *' or '') .. uses, selected) then
+      selectEntry(file, name, preset, builtIn)
+    end
+    if #users > 0 then tooltip(table.concat(usage.describe(users), '\n')) end
+  end
+  im.BeginChild1('##modelList', im.ImVec2(0, -28), true)
+  if mode == 'presets' then
+    for _, name in ipairs(model.sortedKeys(session.presets)) do
+      entry(nil, name, session.presets[name], true, false, usersOf(nil, name, true))
+    end
+  else
+    text('Custom (this level)')
+    tooltip('Defined in this level\'s groundModels JSON files. Saved and edited directly.')
+    for _, file in ipairs(session.files) do
+      im.PushID1(file.path)
+      text('  ' .. file.path:match('[^/]+$') .. (changedFile(file) and ' *' or ''))
+      tooltip(file.path)
+      for _, name in ipairs(model.sortedKeys(file.data)) do
+        entry(file, name, file.data[name], false, false, usersOf(file, name, false))
+      end
+      im.PopID()
+    end
+    im.Separator()
+    text('(Built-in) used by this level')
+    tooltip('Base-game (OEM) groundmodels this level references without overriding them. Editing one saves a custom copy.')
+    im.PushID1('##builtIn')
+    local builtInNames = model.sortedKeys(resolved.builtIn)
+    for _, name in ipairs(builtInNames) do
+      entry(nil, name, session.presets[name], true, true, resolved.builtIn[name])
+    end
+    if #builtInNames == 0 then text('  None found') end
+    im.PopID()
+    local missing = model.sortedKeys(resolved.missing)
+    if #missing > 0 then
+      im.Separator()
+      im.TextColored(im.ImVec4(1, 0.7, 0.3, 1), 'Referenced but not defined')
+      for _, name in ipairs(missing) do
+        text('  ' .. name)
+        tooltip('No level or base-game definition has this name or alias.\n' .. table.concat(usage.describe(resolved.missing[name]), '\n'))
+      end
+    end
+  end
+  im.EndChild()
+  if mode == 'presets' then text(tostring(builtInCount) .. ' presets')
+  else text(customCount .. ' custom, ' .. builtInCount .. ' (built-in)') end
+end
+local function drawDialog()
+  if not dialog then return end
+  if pendingDialog then im.OpenPopup(dialog.kind); pendingDialog = false end
+  im.SetNextWindowSize(im.ImVec2(560, 0), im.Cond_Appearing)
+  if im.BeginPopupModal(dialog.kind, nil, im.WindowFlags_AlwaysAutoResize) then
+    local close, cancelled = false, false
+    local builtIn = dialog.kind == builtInDialogName
+    if dialog.kind == 'Create groundmodel' or dialog.kind == 'Rename groundmodel' or builtIn then
+      if builtIn then
+        im.TextColored(im.ImVec4(1, 0.75, 0.3, 1), '(' .. dialog.builtInName .. ') is a built-in groundmodel.')
+        wrapped('Built-in (OEM) groundmodels cannot be modified. To keep your change, save it as a separate custom groundmodel in this level. Enter a name for it:')
+      end
+      im.InputText('Name', dialog.name, im.ArraySize(dialog.name))
+      wrapped('1-31 letters, digits, underscores or hyphens. Groundmodel names are case insensitive.')
+      local name = ffi.string(dialog.name)
+      if dialog.kind == 'Create groundmodel' or builtIn then
+        dialog.file = drawFileCombo('Save in', dialog.file)
+        if session.presets[name] then wrapped('This name will override a base-game groundmodel in this level.') end
+      end
+      if builtIn then
+        im.Checkbox('Copy aliases', dialog.keepAliases)
+        tooltip('Aliases make other material names use this model. Copying the built-in aliases moves those surfaces to the custom model.')
+        local users = #dialog.users
+        if users > 0 and name:upper() ~= dialog.builtInName:upper() then
+          wrapped('This level still uses (' .. dialog.builtInName .. ') in ' .. users .. (users == 1 and ' place' or ' places')
+            .. '. Assign the new name in Terrain Material Library > Ground Model, or name the copy '
+            .. dialog.builtInName .. ' to override it for the whole level.')
+        end
+      elseif dialog.kind == 'Rename groundmodel' then
+        im.Checkbox('Keep old name as an alias', dialog.keepAlias)
+        wrapped('Existing materials can keep using the old alias. Otherwise update their Ground Model references after renaming.')
+      end
+      local action = builtIn and 'Save as custom draft' or dialog.kind == 'Create groundmodel' and 'Create draft' or 'Rename in draft'
+      if im.Button(action) then
+        local ok, err = nameAvailable(name, dialog.kind == 'Rename groundmodel' and dialog.file or nil, dialog.oldName)
+        if not ok then dialog.error = err
+        elseif not dialog.file then dialog.error = 'No writable level file is available.'
+        else
+          local value = model.clone(dialog.source or dialog.file.data[dialog.oldName])
+          if builtIn and not dialog.keepAliases[0] then value.aliases = {} end
+          if dialog.oldName then
+            dialog.file.data[dialog.oldName] = nil
+            if dialog.keepAlias[0] and name:upper() ~= dialog.oldName:upper() then
+              value.aliases = aliasesOf(value); value.aliases[#value.aliases + 1] = dialog.oldName
+            end
+            local aliases = {}
+            for _, alias in ipairs(aliasesOf(value)) do
+              if type(alias) ~= 'string' or alias:upper() ~= name:upper() then aliases[#aliases + 1] = alias end
+            end
+            value.aliases = aliases
+          end
+          dialog.file.data[name] = value
+          mode = 'level'
+          selectEntry(dialog.file, name, false)
+          status('Draft updated. Save & apply to write changes and reload physics.')
+          close = true
+        end
+      end
+    elseif dialog.kind == 'Delete groundmodel' then
+      wrapped('Remove ' .. tostring(dialog.name) .. ' from this level file? Changes take effect when you save. Materials using this name may fall back to the base-game definition or DEFAULT.')
+      if im.Button('Delete from draft') then dialog.file.data[dialog.name] = nil; clearSelection(); close = true end
+    elseif dialog.kind == 'Replace parameters' then
+      wrapped('Replace the parameters of ' .. dialog.targetName .. ' with ' .. dialog.name .. '? The model name and aliases are kept.')
+      if im.Button('Replace in draft') then
+        local value = model.fromPreset(session.presets[dialog.name])
+        value.aliases = model.clone(dialog.file.data[dialog.targetName].aliases or {})
+        dialog.file.data[dialog.targetName] = value
+        widgets, rawBuffer = nil, nil
+        close = true
+      end
+    elseif dialog.kind == 'Discard unsaved changes' then
+      wrapped('Discard all groundmodel drafts for this level and load the files from disk?')
+      if im.Button('Discard and reload') then refresh(); close = true end
+    end
+    im.SameLine()
+    if im.Button(builtIn and 'Discard change' or 'Cancel') then close, cancelled = true, true end
+    if builtIn then tooltip('Leave the built-in groundmodel unchanged.') end
+    if dialog.error then wrapped(dialog.error) end
+    if close and cancelled and builtIn and selection and selection.builtIn then
+      resetScratch()
+      status('(' .. dialog.builtInName .. ') left unchanged.')
+    end
+    if close then im.CloseCurrentPopup(); dialog = nil end
+    im.EndPopup()
+  end
+end
+-- What the behavior graphs show: the current selection (including unsaved
+-- draft and built-in scratch edits) plus every model it can be compared with.
+local function graphsContext()
+  if not session or not selection then return nil end
+  local data = selectedData()
+  if type(data) ~= 'table' or type(selection.name) ~= 'string' then return nil end
+  local candidates = {}
+  for _, file in ipairs(session.files) do
+    for _, name in ipairs(model.sortedKeys(file.data)) do
+      if type(name) == 'string' and type(file.data[name]) == 'table' then
+        candidates[#candidates + 1] = {label = name, data = file.data[name]}
+      end
+    end
+  end
+  for _, name in ipairs(model.sortedKeys(session.presets)) do
+    if type(name) == 'string' and type(session.presets[name]) == 'table' then
+      candidates[#candidates + 1] = {label = '(' .. name .. ')', data = session.presets[name]}
+    end
+  end
+  return {
+    name = selection.preset and ('(' .. selection.name .. ')') or selection.name,
+    kind = selection.preset and 'Built-in (OEM)' or 'Custom',
+    data = data,
+    candidates = candidates
+  }
+end
+local function onEditorGui()
+  if editor.beginWindow(windowName, 'Ground Models Editor') then
+    syncLevel()
+    if not session then
+      wrapped('Open a level to create and edit its groundmodels.')
+    else
+      text('Level: ' .. session.levelPath .. (storage.isDirty(session) and '   |   Unsaved changes' or ''))
+      if im.Button('New model...') then createDialog(nil, 'NEW_SURFACE') end
+      im.SameLine()
+      if im.Button('Save & apply') then saveAll() end
+      tooltip('Save changed level files with backups, then reload groundmodels and collision.')
+      im.SameLine()
+      if im.Button('Reload from disk') then
+        if storage.isDirty(session) then openDialog('Discard unsaved changes') else refresh() end
+      end
+      im.SameLine()
+      if im.Button('Behavior graphs') then editor.showWindow(graphsWindowName) end
+      tooltip('Open charts showing how the selected groundmodel behaves: friction curve, soft-ground resistance, fluid depth and a value comparison.')
+      wrapped('Assign a model through Terrain Material Library > Ground Model. Edits stay in this window until Save & apply.')
+      for _, err in ipairs(session.errors or {}) do wrapped(err) end
+      if message ~= '' then
+        if messageError then im.PushStyleColor2(im.Col_Text, im.ImVec4(1, 0.45, 0.35, 1)) end
+        wrapped(message)
+        if messageError then im.PopStyleColor() end
+      end
+      im.Separator()
+      resolved = usage.resolve(session, usageRefs)
+      local width = math.min(300, math.max(220, im.GetContentRegionAvail().x * 0.3))
+      im.BeginChild1('##browser', im.ImVec2(width, 0), false)
+      drawList()
+      im.EndChild()
+      im.SameLine()
+      im.BeginChild1('##properties', im.ImVec2(0, 0), false)
+      drawSelection()
+      im.EndChild()
+      drawDialog()
+    end
+  end
+  editor.endWindow()
+  if editor.beginWindow(graphsWindowName, 'Ground Model Behavior') then
+    syncLevel()
+    graphs.draw(graphsContext())
+  end
+  editor.endWindow()
+end
+local function show()
+  usageLevel = nil -- rescan whenever the window is opened
+  syncLevel()
+  collisionNames()
+  editor.showWindow(windowName)
+end
+local function onEditorInitialized()
+  editor.registerWindow(windowName, im.ImVec2(1000, 760))
+  editor.registerWindow(graphsWindowName, im.ImVec2(760, 720))
+  editor.addWindowMenuItem('Ground Models Editor', show)
+  collisionNames()
+end
+local function onSerialize()
+  -- Plain tables only: preserve drafts through extension reloads, never FFI widgets.
+  return {sessions = sessions}
+end
+local function onDeserialized(data)
+  sessions = data and data.sessions or {}
+  session = nil
+  usageRefs, usageLevel = {}, nil
+  dialog, pendingDialog = nil, nil
+  clearSelection()
+end
+M.onEditorInitialized = onEditorInitialized
+M.onEditorGui = onEditorGui
+M.onSerialize = onSerialize
+M.onDeserialized = onDeserialized
+M.open = show
+return M

@@ -1,0 +1,271 @@
+-- Behavior smoke tests with a minimal ImGui/editor host. Run from repo root.
+package.path = 'lua/?.lua;' .. package.path
+local model = require('ge/extensions/groundModelsEditor/model')
+local count = 0
+local function check(value, message) count = count + 1; assert(value, message) end
+local actions, edits, popup, disabled = {}, {}, nil, false
+local displayed = {}
+local function click(label)
+  if disabled then return false end
+  if actions[label] then actions[label] = nil; return true end
+  return false
+end
+local im = {}
+for _, name in ipairs({'TextUnformatted', 'TextWrapped', 'SetTooltip', 'SameLine', 'Separator', 'Spacing',
+    'SetNextItemWidth', 'PushID1', 'PopID', 'EndCombo', 'EndChild', 'TextColored', 'SetClipboardText',
+    'SetNextWindowSize', 'EndPopup', 'PushStyleColor2', 'PopStyleColor', 'BeginTooltip', 'EndTooltip',
+    'PushTextWrapPos', 'PopTextWrapPos', 'EndTabItem', 'EndTabBar', 'EndTable', 'TableSetupColumn',
+    'TableHeadersRow', 'TableNextRow', 'TableNextColumn', 'ProgressBar', 'ImDrawList_AddLine',
+    'ImDrawList_AddRectFilled', 'ImDrawList_AddText1', 'ImDrawList_AddCircle', 'ImDrawList_AddCircleFilled'}) do
+  im[name] = function() end
+end
+-- Drawing stubs record what the graphs window draws.
+local drawnText, hover = {}, false
+im.ImDrawList_AddText1 = function(_, _, _, value) drawnText[#drawnText + 1] = value end
+im.FloatPtr = function(value) return {[0] = value} end
+im.GetColorU322 = function() return 0 end
+im.GetColorU321 = function() return 0 end
+im.GetCursorScreenPos = function() return {x = 0, y = 0} end
+im.GetMousePos = function() return {x = 200, y = 50} end
+im.GetWindowDrawList = function() return {} end
+im.CalcTextSize = function(value) return {x = #tostring(value) * 7, y = 14} end
+im.InvisibleButton = function() return false end
+im.SliderFloat = function() return false end
+im.BeginTabBar = function() return true end
+im.BeginTabItem = function() return true end
+im.BeginTable = function() return true end
+im.TableFlags_Borders, im.TableFlags_RowBg = 1, 2
+im.ArrayChar = function(size, value) return {size = size, text = value or ''} end
+im.ArraySize = function(value) return value.size end
+im.DoublePtr = function(value) return {[0] = value} end
+im.BoolPtr = im.DoublePtr
+im.ImVec2 = function(x, y) return {x = x, y = y} end
+im.ImVec4 = function() return {} end
+im.GetContentRegionAvail = function() return {x = 1000, y = 700} end
+im.IsItemHovered = function() return hover end
+im.BeginChild1 = function() return true end
+im.BeginCombo = click
+im.CollapsingHeader1 = click
+im.Button = click
+im.Selectable1 = click
+im.RadioButton1 = click
+im.OpenPopup = function(name) popup = name end
+im.CloseCurrentPopup = function() popup = nil end
+im.BeginPopupModal = function(name) return popup == name end
+im.BeginDisabled = function() disabled = true end
+im.EndDisabled = function() disabled = false end
+im.InputText = function(label, value)
+  if edits[label] ~= nil and not disabled then value.text = edits[label]; edits[label] = nil; return true end
+  return false
+end
+im.InputTextWithHint = function(label, hint, value) return im.InputText(label, value) end
+im.InputTextMultiline = im.InputText
+im.InputDouble = function(label, value)
+  displayed[label] = value[0]
+  if edits[label] ~= nil and not disabled then value[0] = edits[label]; edits[label] = nil; return true end
+  return false
+end
+im.Checkbox = im.InputDouble
+ui_imgui = im
+package.loaded.ffi = {string = function(value) return value.text end}
+package.loaded.particles = {getMaterialsParticlesTable = function() return {{name = 'ASPHALT'}} end}
+
+local activeLevel, registered, menu, shown, saves = nil, nil, nil, nil, 0
+local function makeSession(level)
+  local path = level .. 'groundModels/groundModelsEditor.json'
+  return {levelPath = level, defaultPath = path, errors = {},
+    presets = {ASPHALT = {strength = 1, aliases = {'concrete'}, skidMarks = true}},
+    files = {{path = path, data = {}, original = {}}}}
+end
+package.loaded['ge/extensions/groundModelsEditor/storage'] = {
+  levelPath = function() return activeLevel end,
+  load = makeSession,
+  isDirty = function(session)
+    for _, file in ipairs(session.files) do if not model.equal(file.data, file.original) then return true end end
+    return false
+  end,
+  save = function(session)
+    saves = saves + 1
+    for _, file in ipairs(session.files) do file.original = model.clone(file.data) end
+    return true, 'Saved.'
+  end,
+  reload = function() return true, 'Reloaded.' end
+}
+editor = {
+  registerWindow = function(name) registered = registered or name end,
+  addWindowMenuItem = function(label, callback) menu = {label = label, callback = callback} end,
+  showWindow = function(name) shown = name end,
+  beginWindow = function() return true end,
+  endWindow = function() end
+}
+-- Scene objects for the usage scan, by class. Empty until the usage tests.
+local sceneObjects = {}
+local function sceneObject(item)
+  return {internalName = item.internalName,
+    getField = function(_, field) return item[field] or '' end,
+    getFileName = function() return item.file end}
+end
+scenetree = {
+  findClassObjects = function(className)
+    local names = {}
+    for _, item in ipairs(sceneObjects[className] or {}) do names[#names + 1] = item.name end
+    return names
+  end,
+  findObject = function(name)
+    for _, items in pairs(sceneObjects) do
+      for _, item in ipairs(items) do if item.name == name then return sceneObject(item) end end
+    end
+  end
+}
+jsonEncodePretty = function() return '{}' end
+jsonDecode = function() return {} end
+local ui = dofile('lua/ge/extensions/editor/groundModelsEditor.lua')
+local function frame(buttons, values)
+  actions, edits, displayed = {}, values or {}, {}
+  for _, name in ipairs(buttons or {}) do actions[name] = true end
+  ui.onEditorGui()
+end
+local function data(level) return ui.onSerialize().sessions[level or activeLevel].files[1].data end
+
+ui.onEditorInitialized()
+check(registered == 'groundModelsEditor' and menu.label == 'Ground Models Editor', 'registers native Window menu entry')
+menu.callback()
+check(shown == registered, 'menu opens registered window')
+frame()
+check(next(ui.onSerialize().sessions) == nil, 'no level does not create drafts')
+
+activeLevel = '/levels/alpha/'
+frame({'New model...', 'Create draft'})
+check(type(data().NEW_SURFACE) == 'table', 'create new model from engine defaults')
+check(data().NEW_SURFACE.strength == 1 and saves == 0, 'creation remains an unsaved draft')
+frame(nil, {['Static friction'] = 0.42, ['Skid marks'] = true})
+check(data().NEW_SURFACE.staticFrictionCoefficient == 0.42 and data().NEW_SURFACE.skidMarks == true, 'numeric and boolean field edits update drafts')
+frame({'Save & apply'})
+check(saves == 1, 'save action calls storage')
+
+frame({'Base presets', 'ASPHALT'})
+frame({'Copy preset to level...', 'Create draft'})
+check(data().ASPHALT_CUSTOM and #data().ASPHALT_CUSTOM.aliases == 0, 'preset copy has independent name and aliases')
+check(ui.onSerialize().sessions[activeLevel].presets.ASPHALT.aliases[1] == 'concrete', 'preset source remains intact')
+frame({'Rename...', 'Rename in draft'}, {Name = 'ROAD_NEW'})
+check(not data().ASPHALT_CUSTOM and data().ROAD_NEW.aliases[1] == 'ASPHALT_CUSTOM', 'rename preserves old name as alias')
+
+data().LEGACY = {hydrodnamicFriction = 0.15, flowBehaviourIndex = 0.9}
+frame({'LEGACY *'})
+check(displayed['Hydrodynamic friction'] == 0.15, 'old friction spelling displays the value the engine uses')
+check(displayed['Flow behavior index'] == 0.5, 'ignored old flow spelling does not misrepresent active behavior')
+check(data().LEGACY.hydrodynamicFriction == nil, 'inspection does not silently migrate source fields')
+frame({'Fix legacy spellings in draft'})
+check(data().LEGACY.hydrodynamicFriction == 0.15 and data().LEGACY.hydrodnamicFriction == nil, 'explicit migration replaces legacy friction spelling')
+check(data().LEGACY.flowBehaviorIndex == 0.9 and displayed['Flow behavior index'] == 0.9, 'migration rebuilds widgets from corrected values')
+data().CANONICAL = {hydrodnamicFriction = 0.9, hydrodynamicFriction = 0}
+frame({'CANONICAL *'})
+check(displayed['Hydrodynamic friction'] == 0, 'canonical zero value takes priority in display')
+frame({'Fix legacy spellings in draft'})
+check(data().CANONICAL.hydrodynamicFriction == 0 and data().CANONICAL.hydrodnamicFriction == nil, 'canonical zero value survives explicit migration')
+
+data().BROKEN = {aliases = 'not an array', strength = 1}
+data().BAD_VALUE = false
+data()[1] = {}
+frame({'BROKEN *'})
+frame()
+check(data().BROKEN.aliases == 'not an array', 'malformed aliases can be inspected without silently changing them')
+frame({'BAD_VALUE [invalid] *'})
+frame({'Delete invalid entry...', 'Delete from draft'})
+check(data().BAD_VALUE == nil, 'invalid entries can be removed through UI')
+
+frame({'New model...'})
+check(popup == 'Create groundmodel', 'creation dialog opened')
+activeLevel = '/levels/beta/'
+frame({'Create draft'})
+check(next(data()) == nil, 'old-level dialog cannot create data after level switch')
+check(data('/levels/alpha/').ROAD_NEW ~= nil, 'switching levels preserves earlier drafts')
+
+frame({'New model...', 'Create draft'})
+frame({'Reload from disk', 'Discard and reload'})
+check(next(data()) == nil, 'discard reload safely closes its dialog and replaces drafts')
+local state = ui.onSerialize()
+ui.onDeserialized(state)
+frame()
+check(ui.onSerialize().sessions['/levels/alpha/'].files[1].data.ROAD_NEW ~= nil, 'drafts survive extension serialization')
+
+-- Usage: built-in models referenced by the level, and saving edits as a custom copy.
+local usage = require('ge/extensions/groundModelsEditor/usage')
+local fakeFile = {data = {MINE = {aliases = {'MY_ALIAS'}}, ASPHALT = {}}}
+local result = usage.resolve({files = {fakeFile}, presets = {ASPHALT = {aliases = {'concrete'}}, SAND = {}}}, {
+  {name = 'my_alias', kind = 'Material', owner = 'a'}, {name = 'asphalt', kind = 'Material', owner = 'b'},
+  {name = 'SAND', kind = 'Terrain material', owner = 'c'}, {name = 'nope', kind = 'Material', owner = 'd'}})
+check(result.custom[fakeFile].MINE[1].via == 'my_alias', 'level alias references resolve to the custom model')
+check(result.custom[fakeFile].ASPHALT and not result.builtIn.ASPHALT, 'level override wins over the built-in model')
+check(#result.builtIn.SAND == 1 and result.missing.NOPE, 'unoverridden and undefined references are separated')
+
+activeLevel = '/levels/gamma/'
+sceneObjects = {
+  TerrainMaterial = {{name = 'tm1', internalName = 'Road', groundmodelName = 'concrete'}},
+  Material = {{name = 'm1', groundType = 'MYSTERY', file = '/levels/gamma/art/main.materials.json'},
+    {name = 'm2', groundType = 'GRAVEL', file = '/vehicles/car/main.materials.json'}}
+}
+menu.callback()
+frame({'Level models', '(ASPHALT)  [1 use]'})
+frame(nil, {['Static friction'] = 0.5})
+check(popup == 'Save built-in groundmodel as custom', 'editing a built-in model asks to save a custom copy')
+check(next(data()) == nil, 'built-in edit does not create a level model before naming it')
+frame({'Discard change'})
+frame()
+check(popup == nil and displayed['Static friction'] == 1, 'discarding restores the built-in values')
+frame(nil, {['Static friction'] = 0.5})
+frame({'Save as custom draft'}, {Name = 'ROAD_GRIP'})
+check(data().ROAD_GRIP and data().ROAD_GRIP.staticFrictionCoefficient == 0.5, 'custom copy keeps the edit under the new name')
+check(#data().ROAD_GRIP.aliases == 0, 'custom copy omits built-in aliases by default')
+check(ui.onSerialize().sessions[activeLevel].presets.ASPHALT.staticFrictionCoefficient == nil, 'built-in preset stays unchanged')
+frame({'(ASPHALT)  [1 use]'}, {['Used in level only'] = true})
+frame(nil, {['Static friction'] = 0.8})
+frame({'Save as custom draft'}, {Name = 'asphalt'})
+check(data().asphalt and data().asphalt.staticFrictionCoefficient == 0.8, 'copy can override the built-in name for the level')
+
+-- Tooltips explain raising and lowering each value.
+for _, field in ipairs(model.fields) do
+  if field.kind == 'number' then
+    local tip = model.fieldTooltip(field)
+    check(tip:find('Higher: ', 1, true) and tip:find('Lower: ', 1, true) and tip:find(field.key, 1, true),
+      field.key .. ' tooltip explains higher and lower values')
+  end
+end
+
+-- Behavior graphs draw the selection, including hover readouts, without errors.
+local behavior = require('ge/extensions/groundModelsEditor/behavior')
+local p = behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 4,
+  strength = 1, hydrodynamicFriction = 0, defaultDepth = 0.2, shearStrength = 500})
+check(math.abs(behavior.friction(p, 0) - 1) < 1e-9, 'friction starts at static friction')
+check(math.abs(behavior.friction(p, 100) - 0.6) < 1e-6, 'friction settles at sliding friction')
+check(behavior.friction(behavior.params({hydrodynamicFriction = 0.05}), 30) > behavior.friction(behavior.params({hydrodynamicFriction = 0}), 30),
+  'hydrodynamic friction raises grip at speed')
+check(behavior.viscousStress(p, 0) == 500, 'shear strength is the resistance at zero speed')
+check(behavior.viscousStress(behavior.params({flowBehaviorIndex = 1.5}), 4) > behavior.viscousStress(behavior.params({flowBehaviorIndex = 0.5}), 4),
+  'higher flow behavior index gives more drag at speed')
+check(behavior.params({hydrodnamicFriction = 0.2}).hydrodynamicFriction == 0.2, 'graphs use the legacy friction spelling like the engine')
+check(behavior.summary(behavior.params({defaultDepth = 0})).fluidActive == false, 'zero depth reports no fluid layer')
+
+drawnText = {}
+frame({'Behavior graphs', 'ROAD_GRIP *'}, {['Used in level only'] = false})
+frame()
+check(shown == 'groundModelsEditorGraphs', 'toolbar opens the behavior graphs window')
+local sawAxis = false
+for _, value in ipairs(drawnText) do if value == 'Slip speed (m/s)' then sawAxis = true end end
+check(sawAxis, 'graphs window draws the friction chart for the selection')
+hover = true
+local ok, err = pcall(frame)
+hover = false
+check(ok, 'hover readouts and tooltips draw without errors: ' .. tostring(err))
+local function drew(value)
+  for _, item in ipairs(drawnText) do if item == value then return true end end
+  return false
+end
+drawnText = {}
+frame()
+check(drew('(ASPHALT)'), 'graphs compare with the built-in ASPHALT by default')
+frame({'Compare with', 'None'})
+drawnText = {}
+frame()
+check(not drew('(ASPHALT)') and drew('ROAD_GRIP'), 'comparison can be turned off')
+print('ui_spec: ' .. count .. ' assertions passed')

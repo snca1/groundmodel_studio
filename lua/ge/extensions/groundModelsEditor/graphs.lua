@@ -1,0 +1,308 @@
+-- Ground Model Behavior window: charts for the groundmodel selected in the
+-- Ground Models Editor. Drawn with the ImGui draw list; values come from behavior.lua.
+local M = {}
+local im = ui_imgui
+local behavior = require('ge/extensions/groundModelsEditor/behavior')
+local model = require('ge/extensions/groundModelsEditor/model')
+
+local compareLabel = '(ASPHALT)'
+local frictionRange = im.FloatPtr(20)
+local fluidRange = im.FloatPtr(10)
+local tireRadius = 0.35 -- metres, a typical passenger tire, for the depth diagram
+local samples = 120
+
+local function vec(x, y) return im.ImVec2(x, y) end
+local function rgba(r, g, b, a) return im.GetColorU322(im.ImVec4(r, g, b, a or 1)) end
+local function text(value) im.TextUnformatted(tostring(value or '')) end
+local function wrapped(value) im.TextWrapped('%s', tostring(value or '')) end
+local function finite(v) return type(v) == 'number' and v == v and v ~= math.huge and v ~= -math.huge end
+
+local function fmt(v)
+  if not finite(v) then return '-' end
+  local a = math.abs(v)
+  if a >= 1e6 then return string.format('%.2fM', v / 1e6) end
+  if a >= 1e4 then return string.format('%.0fk', v / 1e3) end
+  if a >= 1e3 then return string.format('%.1fk', v / 1e3) end
+  if a >= 100 then return string.format('%.0f', v) end
+  if a >= 10 then return string.format('%.1f', v) end
+  return string.format('%.3g', v)
+end
+
+local colors
+local function palette()
+  colors = {
+    current = rgba(1, 0.62, 0.2), compare = rgba(0.45, 0.72, 1),
+    viscous = rgba(0.55, 0.85, 0.45), inertial = rgba(0.85, 0.5, 0.95),
+    bg = rgba(0, 0, 0, 0.25), grid = rgba(1, 1, 1, 0.08), axis = rgba(1, 1, 1, 0.35),
+    marker = rgba(1, 1, 1, 0.45), text = im.GetColorU321(im.Col_Text), dim = im.GetColorU321(im.Col_TextDisabled),
+    fluid = rgba(0.55, 0.38, 0.2, 0.55), ground = rgba(0.35, 0.3, 0.25, 1), tire = rgba(0.85, 0.85, 0.85, 1)
+  }
+end
+
+-- A line chart. opts: xMax, xName, xUnit, yName, series {label, color, fn, thick},
+-- vmarkers/hmarkers {at, label}. Hover shows a crosshair and every series value.
+local function chart(id, height, opts)
+  local width = math.max(260, im.GetContentRegionAvail().x)
+  local origin = im.GetCursorScreenPos()
+  im.InvisibleButton(id, vec(width, height))
+  local hovered = im.IsItemHovered()
+  local dl = im.GetWindowDrawList()
+  local x0, y0, x1, y1 = origin.x + 58, origin.y + 8, origin.x + width - 12, origin.y + height - 34
+  local xMax = math.max(opts.xMax, 1e-3)
+
+  local yMax = 0
+  for _, s in ipairs(opts.series) do
+    s.points = {}
+    for i = 0, samples do
+      local y = s.fn(xMax * i / samples)
+      s.points[i] = finite(y) and y or 0
+      yMax = math.max(yMax, s.points[i])
+    end
+  end
+  for _, m in ipairs(opts.hmarkers or {}) do if finite(m.at) then yMax = math.max(yMax, m.at) end end
+  yMax = yMax > 0 and yMax * 1.12 or 1
+  local function sx(x) return x0 + (x1 - x0) * x / xMax end
+  local function sy(y) return y1 - (y1 - y0) * math.min(math.max(y / yMax, 0), 1) end
+
+  im.ImDrawList_AddRectFilled(dl, vec(x0, y0), vec(x1, y1), colors.bg)
+  for i = 0, 4 do
+    local gy = y0 + (y1 - y0) * i / 4
+    im.ImDrawList_AddLine(dl, vec(x0, gy), vec(x1, gy), colors.grid)
+    im.ImDrawList_AddText1(dl, vec(origin.x + 2, gy - 7), colors.dim, fmt(yMax * (1 - i / 4)))
+  end
+  for i = 0, 5 do
+    local gx = x0 + (x1 - x0) * i / 5
+    im.ImDrawList_AddLine(dl, vec(gx, y0), vec(gx, y1), colors.grid)
+    im.ImDrawList_AddText1(dl, vec(gx - 8, y1 + 3), colors.dim, fmt(xMax * i / 5))
+  end
+  im.ImDrawList_AddLine(dl, vec(x0, y1), vec(x1, y1), colors.axis)
+  im.ImDrawList_AddLine(dl, vec(x0, y0), vec(x0, y1), colors.axis)
+  im.ImDrawList_AddText1(dl, vec(x0 + (x1 - x0) / 2 - 60, y1 + 17), colors.dim, opts.xName .. ' (' .. opts.xUnit .. ')')
+  im.ImDrawList_AddText1(dl, vec(x0 + 6, y0 + 3), colors.dim, opts.yName)
+
+  for _, m in ipairs(opts.hmarkers or {}) do
+    if finite(m.at) and m.at <= yMax then
+      local y = sy(m.at)
+      im.ImDrawList_AddLine(dl, vec(x0, y), vec(x1, y), colors.marker)
+      im.ImDrawList_AddText1(dl, vec(x1 - 8 - im.CalcTextSize(m.label).x, y - 15), colors.marker, m.label)
+    end
+  end
+  for _, m in ipairs(opts.vmarkers or {}) do
+    if finite(m.at) and m.at > 0 and m.at <= xMax then
+      local x = sx(m.at)
+      im.ImDrawList_AddLine(dl, vec(x, y0), vec(x, y1), colors.marker)
+      im.ImDrawList_AddText1(dl, vec(x + 3, y1 - 16 - (m.row or 0) * 15), colors.marker, m.label)
+    end
+  end
+  for _, s in ipairs(opts.series) do
+    for i = 1, samples do
+      im.ImDrawList_AddLine(dl, vec(sx(xMax * (i - 1) / samples), sy(s.points[i - 1])),
+        vec(sx(xMax * i / samples), sy(s.points[i])), s.color, s.thick or 2)
+    end
+  end
+  -- Legend, top right.
+  local ly = y0 + 4
+  for _, s in ipairs(opts.series) do
+    local w = im.CalcTextSize(s.label).x
+    im.ImDrawList_AddRectFilled(dl, vec(x1 - w - 26, ly + 6), vec(x1 - w - 12, ly + 9), s.color)
+    im.ImDrawList_AddText1(dl, vec(x1 - w - 6, ly), colors.text, s.label)
+    ly = ly + 15
+  end
+
+  if hovered then
+    local mouse = im.GetMousePos()
+    local x = math.min(math.max((mouse.x - x0) / (x1 - x0), 0), 1) * xMax
+    im.ImDrawList_AddLine(dl, vec(sx(x), y0), vec(sx(x), y1), colors.axis)
+    im.BeginTooltip()
+    text(opts.xName .. ': ' .. fmt(x) .. ' ' .. opts.xUnit)
+    for _, s in ipairs(opts.series) do
+      local y = s.fn(x)
+      im.ImDrawList_AddCircleFilled(dl, vec(sx(x), sy(y)), 3.5, s.color)
+      text(s.label .. ': ' .. fmt(y))
+    end
+    im.EndTooltip()
+  end
+end
+
+-- Horizontal bars: rows {label, value, color}. Bars share one scale.
+local function bars(id, rows)
+  local width = math.max(260, im.GetContentRegionAvail().x)
+  local rowHeight, labelWidth = 20, 170
+  local origin = im.GetCursorScreenPos()
+  im.InvisibleButton(id, vec(width, #rows * rowHeight + 4))
+  local dl = im.GetWindowDrawList()
+  local maxValue = 0
+  for _, row in ipairs(rows) do if finite(row.value) then maxValue = math.max(maxValue, math.abs(row.value)) end end
+  maxValue = maxValue > 0 and maxValue or 1
+  local barWidth = width - labelWidth - 70
+  for i, row in ipairs(rows) do
+    local y = origin.y + (i - 1) * rowHeight
+    im.ImDrawList_AddText1(dl, vec(origin.x, y + 2), colors.text, row.label)
+    local w = finite(row.value) and barWidth * math.abs(row.value) / maxValue or 0
+    im.ImDrawList_AddRectFilled(dl, vec(origin.x + labelWidth, y + 3), vec(origin.x + labelWidth + w, y + rowHeight - 3), row.color, 2)
+    im.ImDrawList_AddText1(dl, vec(origin.x + labelWidth + w + 6, y + 2), colors.text, fmt(row.value))
+  end
+end
+
+-- Cross-section of the fluid layer with a tire for scale.
+local function depthDiagram(id, p, cp, cmpName)
+  local width, height = math.max(260, im.GetContentRegionAvail().x), 170
+  local origin = im.GetCursorScreenPos()
+  im.InvisibleButton(id, vec(width, height))
+  local dl = im.GetWindowDrawList()
+  local depth = math.max(p.defaultDepth, 0)
+  local cmpDepth = cp and math.max(cp.defaultDepth, 0) or 0
+  local span = math.max(tireRadius * 2.4, depth * 1.2, cmpDepth * 1.2)
+  local scale = (height - 24) / span
+  local groundY = origin.y + height - 12
+  local left, right = origin.x + 8, origin.x + width - 8
+  im.ImDrawList_AddRectFilled(dl, vec(left, groundY), vec(right, groundY + 10), colors.ground)
+  if depth > 0 then
+    im.ImDrawList_AddRectFilled(dl, vec(left, groundY - depth * scale), vec(right, groundY), colors.fluid)
+    im.ImDrawList_AddText1(dl, vec(left + 6, groundY - depth * scale - 16), colors.text, 'This model: ' .. fmt(depth) .. ' m')
+  end
+  if cp then
+    local y = groundY - cmpDepth * scale
+    for x = left, right - 8, 14 do im.ImDrawList_AddLine(dl, vec(x, y), vec(x + 7, y), colors.compare, 2) end
+    im.ImDrawList_AddText1(dl, vec(right - 8 - im.CalcTextSize(cmpName .. ': ' .. fmt(cmpDepth) .. ' m').x, y - 16), colors.compare, cmpName .. ': ' .. fmt(cmpDepth) .. ' m')
+  end
+  local cx, cy, r = origin.x + width * 0.5, groundY - tireRadius * scale, tireRadius * scale
+  im.ImDrawList_AddCircle(dl, vec(cx, cy), r, colors.tire, 48, 3)
+  im.ImDrawList_AddCircle(dl, vec(cx, cy), r * 0.55, colors.tire, 32, 1.5)
+end
+
+local function compareTable(p, cp, cmpName)
+  local flags = im.TableFlags_Borders + im.TableFlags_RowBg
+  if not im.BeginTable('##compareTable', cp and 4 or 2, flags) then return end
+  im.TableSetupColumn('Parameter')
+  im.TableSetupColumn('This model')
+  if cp then im.TableSetupColumn(cmpName); im.TableSetupColumn('Difference') end
+  im.TableHeadersRow()
+  for _, field in ipairs(model.fields) do
+    if field.kind == 'number' then
+      im.TableNextRow()
+      im.TableNextColumn(); text(field.label)
+      im.TableNextColumn(); text(fmt(p[field.key]))
+      if cp then
+        im.TableNextColumn(); text(fmt(cp[field.key]))
+        im.TableNextColumn()
+        local a, b = p[field.key], cp[field.key]
+        if a == b then text('same')
+        elseif b ~= 0 then text(string.format('%+.0f%%', (a - b) / math.abs(b) * 100))
+        else text(string.format('%+g', a - b)) end
+      end
+    end
+  end
+  im.EndTable()
+end
+
+local function frictionTab(name, p, cp, cmpName)
+  im.SetNextItemWidth(220)
+  im.SliderFloat('Max slip speed (m/s)', frictionRange, 2, 60, '%.0f')
+  local series = {{label = name, color = colors.current, thick = 2.5, fn = function(v) return behavior.friction(p, v) end}}
+  if cp then series[#series + 1] = {label = cmpName, color = colors.compare, fn = function(v) return behavior.friction(cp, v) end} end
+  chart('##frictionChart', 260, {
+    xMax = frictionRange[0], xName = 'Slip speed', xUnit = 'm/s', yName = 'Friction coefficient (x strength)', series = series,
+    vmarkers = {{at = p.stribeckVelocity, label = 'Stribeck v'}, {at = behavior.transitionSpeed(p), label = '90% sliding', row = 1}},
+    hmarkers = {{at = p.strength * p.staticFrictionCoefficient, label = 'static'}, {at = p.strength * p.slidingFrictionCoefficient, label = 'sliding'}}
+  })
+  wrapped('Grip at each slip speed: starts at static friction, falls toward sliding friction around the Stribeck velocity, and rises again with hydrodynamic friction.')
+  im.Spacing()
+  local s, cs = behavior.summary(p), cp and behavior.summary(cp)
+  local rows = {
+    {label = name .. ' peak', value = s.peakGrip, color = colors.current},
+    {label = name .. ' sliding', value = s.slidingGrip, color = colors.current}
+  }
+  if cs then
+    table.insert(rows, 2, {label = cmpName .. ' peak', value = cs.peakGrip, color = colors.compare})
+    rows[#rows + 1] = {label = cmpName .. ' sliding', value = cs.slidingGrip, color = colors.compare}
+  end
+  bars('##gripBars', rows)
+  im.Spacing()
+  local flags = im.TableFlags_Borders + im.TableFlags_RowBg
+  if im.BeginTable('##frictionSummary', cs and 3 or 2, flags) then
+    im.TableSetupColumn('Friction')
+    im.TableSetupColumn(name)
+    if cs then im.TableSetupColumn(cmpName) end
+    im.TableHeadersRow()
+    local function row(label, key, suffix, percent)
+      im.TableNextRow()
+      im.TableNextColumn(); text(label)
+      local function value(summary) return percent and string.format('%.0f%%', summary[key] * 100) or (fmt(summary[key]) .. (suffix or '')) end
+      im.TableNextColumn(); text(value(s))
+      if cs then im.TableNextColumn(); text(value(cs)) end
+    end
+    row('Peak grip (standing / no slip)', 'peakGrip')
+    row('Sliding grip', 'slidingGrip')
+    row('Grip lost when breaking loose', 'gripDrop', nil, true)
+    row('90% of the way to sliding at', 'transitionSpeed', ' m/s')
+    row('Grip at 10 m/s slip', 'grip10')
+    row('Grip at 30 m/s slip', 'grip30')
+    im.EndTable()
+  end
+end
+
+local function softGroundTab(name, p, cp, cmpName)
+  local s = behavior.summary(p)
+  if not s.fluidActive then
+    im.TextColored(im.ImVec4(1, 0.75, 0.3, 1), 'Default depth is 0: no fluid layer, so these soft-ground values have no effect.')
+  end
+  wrapped(behavior.flowType(p))
+  im.SetNextItemWidth(220)
+  im.SliderFloat('Max speed (m/s)', fluidRange, 0.5, 30, '%.1f')
+  local series = {
+    {label = 'Viscous (yield + K * v^n)', color = colors.viscous, fn = function(v) return behavior.viscousStress(p, v) end},
+    {label = 'Inertial (0.5 * density * v^2)', color = colors.inertial, fn = function(v) return behavior.inertialPressure(p, v) end},
+    {label = name .. ' total', color = colors.current, thick = 2.5, fn = function(v) return behavior.totalResistance(p, v) end}
+  }
+  if cp then series[#series + 1] = {label = cmpName .. ' total', color = colors.compare, fn = function(v) return behavior.totalResistance(cp, v) end} end
+  chart('##fluidChart', 240, {
+    xMax = fluidRange[0], xName = 'Speed through fluid', xUnit = 'm/s', yName = 'Resistance (Pa, approximate)', series = series,
+    hmarkers = p.shearStrength > 0 and {{at = p.shearStrength, label = 'yield (shear strength)'}} or nil
+  })
+  wrapped('How strongly the surface fluid resists a part moving through it. Shear strength sets a floor, flow consistency scales the viscous curve, flow behavior bends it, and density adds drag that grows with speed squared.')
+  im.Spacing(); im.Separator(); text('Fluid layer depth')
+  depthDiagram('##depthDiagram', p, cp, cmpName)
+  local submerged = math.min(math.max(p.defaultDepth, 0) / (tireRadius * 2), 1)
+  wrapped(string.format('Tire shown: %.2f m diameter. A tire resting on the hard ground would be %.0f%% submerged. Hydrostatic pressure at the bottom: %s Pa.',
+    tireRadius * 2, submerged * 100, fmt(s.hydrostatic)))
+  im.Spacing(); im.Separator(); text('Drag anisotropy')
+  im.ProgressBar(math.min(math.max(p.dragAnisotropy, 0), 1), vec(-1, 0), fmt(p.dragAnisotropy))
+  wrapped('Difference between upward and downward drag (typical range 0 to 1). Higher values make parts sliding through the fluid lift or sink more. 0 means drag is the same in both directions.')
+end
+
+-- ctx: {name, kind, data, candidates = {{label, data}}}. Returns nothing.
+function M.draw(ctx)
+  palette()
+  if not ctx or type(ctx.data) ~= 'table' then
+    wrapped('Select a groundmodel in the Ground Models Editor to see how it behaves.')
+    return
+  end
+  local p = behavior.params(ctx.data)
+  local function comparison()
+    for _, candidate in ipairs(ctx.candidates or {}) do
+      if candidate.label == compareLabel and type(candidate.data) == 'table' then return behavior.params(candidate.data) end
+    end
+  end
+  local name = ctx.name
+  text(name .. '   ' .. (ctx.kind or ''))
+  im.SameLine()
+  im.SetNextItemWidth(220)
+  if im.BeginCombo('Compare with', comparison() and compareLabel or 'None') then
+    if im.Selectable1('None', not comparison()) then compareLabel = nil end
+    for _, candidate in ipairs(ctx.candidates or {}) do
+      if im.Selectable1(candidate.label, candidate.label == compareLabel) then compareLabel = candidate.label end
+    end
+    im.EndCombo()
+  end
+  local cp = comparison()
+  im.TextColored(im.ImVec4(0.7, 0.7, 0.7, 1), 'Approximate curves for comparing settings. Vehicle tire settings and the exact engine equations also affect results.')
+  if im.BeginTabBar('##behaviorTabs') then
+    if im.BeginTabItem('Friction') then frictionTab(name, p, cp, compareLabel); im.EndTabItem() end
+    if im.BeginTabItem('Soft ground') then softGroundTab(name, p, cp, compareLabel); im.EndTabItem() end
+    if im.BeginTabItem('All values') then compareTable(p, cp, compareLabel); im.EndTabItem() end
+    im.EndTabBar()
+  end
+end
+
+return M

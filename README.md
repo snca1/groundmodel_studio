@@ -1,0 +1,71 @@
+# Ground Models Editor
+
+A BeamNG World Editor extension for creating and managing the current level's groundmodels.
+
+## Install and open
+
+1. Build the ZIP with `tools/package.ps1`, or use `dist/groundmodels_editor.zip`.
+2. Open the BeamNG launcher → **Manage User Folder** → **Open in Explorer**.
+3. Copy `groundmodels_editor.zip` into that user folder's `mods` directory. Keep the ZIP intact.
+4. Restart BeamNG if it was running, load a level, press **F11**, and choose **Window → Ground Models Editor**.
+
+The extension uses the editor's normal automatic discovery. It has no dependency on BeamMCP or other mods. Its APIs and parameter schema were checked against BeamNG.drive **0.40.4**.
+
+## Use
+
+- **Level models** lists definitions from the current level's `groundModels` JSON files under **Custom**. Create, duplicate, rename, delete, or edit a definition.
+- Below them, **(Built-in) used by this level** lists base-game (OEM) groundmodels that the level references without overriding. Built-in names are shown in parentheses, e.g. `(ASPHALT)`. Entries show `[N uses]`; hover for the terrain materials and level materials that use them. **Used in level only** hides unused models, and **Rescan** refreshes after changing materials. References come from all terrain materials plus materials defined inside the level folder. Names with no definition appear under **Referenced but not defined**.
+- A built-in model can be edited, but the first change opens a dialog to save it as a separate custom groundmodel with a name you enter. **Discard change** leaves the built-in model untouched. Giving the copy the built-in name overrides it for the whole level. Any other name requires assigning it to the terrain materials.
+- **Base presets** reads the installed `/art/groundmodels.json`. Select a preset to inspect it, then **Copy preset to level** to use it as a starting point. Copies omit the original aliases so they do not take over other surfaces.
+- **Load preset values** replaces an existing model's parameters while keeping its name and aliases.
+- Edit all 15 supported attributes: friction, Stribeck velocity, strength, roughness, depth, skid marks, collision/particle type, density, flow consistency and behavior, drag anisotropy, shear strength, and aliases. Hover a field for what it does, what raising or lowering it changes, its JSON name and its engine default.
+- **Behavior graphs** opens a second window for the selected model, including unsaved edits. It has three tabs, and every chart can be compared with any level or built-in model (default `(ASPHALT)`):
+  - **Friction:** friction against slip speed, with static/sliding levels and Stribeck markers, plus peak and sliding grip bars and a summary table.
+  - **Soft ground:** fluid resistance against speed, split into viscous and inertial parts, a depth cross-section with a tire for scale, and a drag-anisotropy meter.
+  - **All values:** a side-by-side table with percentage differences.
+
+  Hover a chart to read exact values. The curves are approximations based on BeamNG's parameter descriptions (Stribeck transition with the default tire exponent 1.75, and a yield + consistency × speed^n fluid). They are for comparing settings, not exact engine output.
+- **Rename** can retain the old name as an alias. Names and aliases are case insensitive and limited to 31 characters.
+- **Advanced: complete JSON definition** allows direct editing and preserves additional attributes already present in files. Click **Use JSON in draft** before saving JSON edits.
+- **Save & apply** validates and writes the changed groundmodel files, then reloads groundmodels and collision. **Reload from disk** can discard drafts after confirmation.
+
+Assign the resulting model to a terrain material using **Terrain Material Library → Ground Model**. Creating a model does not automatically reassign terrain or object materials.
+
+## Files and saving
+
+New models default to:
+
+```text
+levels/<current-level>/groundModels/groundModelsEditor.json
+```
+
+You can also add them to an existing level groundmodel file. Edits remain drafts until **Save & apply**; saving the world through the editor is separate. Closing the window retains drafts in the current session, but save before exiting the game.
+
+Writes go through BeamNG's user filesystem. Editing a mounted level file creates a user-folder override; the game installation and base preset file are left intact. A model with the same name as a base model overrides it for this level.
+
+Before replacing an existing JSON file, the tool writes its previous contents to `<filename>.json.bak`. Each save replaces that backup with the immediately preceding version. Backup files are ignored by the groundmodel loader. The tool checks for outside file changes and reports conflicts instead of silently replacing them.
+
+Deleting a model changes its definition file when saved. Update materials using that model or retain a suitable alias. If the removed model overrode a base preset, the base definition becomes active again.
+
+When sharing a level, include the edited `levels/<level>/groundModels/*.json` files in the level mod. The editor extension itself is not required to use saved groundmodels. Do not include backups in a release.
+
+## Build and tests
+
+From this repository in PowerShell:
+
+```powershell
+./tools/package.ps1
+```
+
+The script creates and verifies `dist/groundmodels_editor.zip`. Only the `lua/` source tree is packaged, using forward slashes in ZIP entry names.
+
+The tests in `tests/` cover model validation, persistence with an isolated mock filesystem, and editor workflows. Run with Python 3.10+ and the `lupa` LuaJIT binding:
+
+```powershell
+python -m pip install --target .test-deps lupa
+python tools/test.py
+```
+
+These tests complement an in-game check of the Window menu, parameter controls, save/reload behavior, and console log.
+
+API references: [custom editor windows](https://documentation.beamng.com/world_editor/api_reference/custom_user_tools/) and [level groundmodels](https://documentation.beamng.com/modding/levels/level_formats/groundmodels/).
