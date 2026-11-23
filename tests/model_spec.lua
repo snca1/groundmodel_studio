@@ -1,5 +1,5 @@
 -- Run from the repository root: lua tests/model_spec.lua (Lua 5.1+ or LuaJIT).
-local model = dofile("lua/ge/extensions/groundModelsEditor/model.lua")
+local model = dofile("lua/ge/extensions/groundmodelStudio/model.lua")
 local count = 0
 local function check(condition, message)
   count = count + 1

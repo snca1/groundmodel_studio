@@ -1,10 +1,10 @@
 -- Run from the repository root with Lua 5.1/LuaJIT.
 package.path = './lua/?.lua;' .. package.path
-local model = require('ge/extensions/groundModelsEditor/model')
-local storage = require('ge/extensions/groundModelsEditor/storage')
+local model = require('ge/extensions/groundmodelStudio/model')
+local storage = require('ge/extensions/groundmodelStudio/storage')
 local mission, files, texts, registry, writes, serial, failedWrite, decoderAdjustment, corruptRename
 local level = '/levels/test_level/'
-local target = level .. 'groundModels/groundModelsEditor.json'
+local target = level .. 'groundModels/groundmodelStudio.json'
 local source = level .. 'groundModels/existing.json'
 -- The game supplies these; standalone runners may inject a standard JSON codec.
 local decodeJSON = assert(jsonDecode, 'The test runner must provide jsonDecode.')
@@ -85,6 +85,16 @@ test('load discovers sources and offers a level-local target', function()
   assert(not getFile(session, target).exists)
   assert(session.presets.ASPHALT.staticFrictionCoefficient == 1)
   assert(getFile(session, source).data.MUD.futureField.value == 4)
+end)
+
+test('levels from before the rename keep saving to their existing file', function()
+  local legacy = level .. 'groundModels/groundModelsEditor.json'
+  fixture(legacy, {OLD = {strength = 1}})
+  local session = storage.load()
+  assert(session.defaultPath == legacy, session.defaultPath)
+  assert(#session.files == 1 and getFile(session, legacy).data.OLD, 'no second, empty file is offered')
+  fixture(target, {})
+  assert(storage.load().defaultPath == target, 'the new file wins once it exists')
 end)
 
 test('save writes only changed data, keeps unknown fields and makes a backup', function()

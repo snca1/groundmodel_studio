@@ -1,13 +1,13 @@
-# Ground Models Editor
+# Groundmodel Studio
 
 A BeamNG World Editor extension for creating and managing the current level's groundmodels.
 
 ## Install and open
 
-1. Build the ZIP with `tools/package.ps1`, or use `dist/groundmodels_editor.zip`.
+1. Build the ZIP with `tools/package.ps1`, or use `dist/groundmodel_studio.zip`.
 2. Open the BeamNG launcher → **Manage User Folder** → **Open in Explorer**.
-3. Copy `groundmodels_editor.zip` into that user folder's `mods` directory. Keep the ZIP intact.
-4. Restart BeamNG if it was running, load a level, press **F11**, and choose **Window → Ground Models Editor**.
+3. Copy `groundmodel_studio.zip` into that user folder's `mods` directory. Keep the ZIP intact.
+4. Restart BeamNG if it was running, load a level, press **F11**, and choose **Window → Groundmodel Studio**.
 
 The extension uses the editor's normal automatic discovery. It has no dependency on BeamMCP or other mods. Its APIs and parameter schema were checked against BeamNG.drive **0.40.4**.
 
@@ -29,15 +29,19 @@ The extension uses the editor's normal automatic discovery. It has no dependency
 - **Advanced: complete JSON definition** allows direct editing and preserves additional attributes already present in files. Click **Use JSON in draft** before saving JSON edits.
 - **Save & apply** validates and writes the changed groundmodel files, then reloads groundmodels and collision. **Reload from disk** can discard drafts after confirmation.
 
-Assign the resulting model to a terrain material using **Terrain Material Library → Ground Model**. Creating a model does not automatically reassign terrain or object materials.
+- **Assign to terrain materials** (on every selected model) lists the level's terrain materials with the groundmodel each uses now. **Assign** sets that terrain material's Ground Model to the selected model, the same way the Terrain Material Library does. The change applies immediately and reloads collision. **Ctrl+Z** undoes it, and it is saved to the level's terrain material file when you save the level (**Ctrl+S**). Save & apply new models first so the physics can find them.
+
+Creating a model does not reassign anything by itself. Object materials (`groundType`) are still assigned in the Material Editor.
 
 ## Files and saving
 
 New models default to:
 
 ```text
-levels/<current-level>/groundModels/groundModelsEditor.json
+levels/<current-level>/groundModels/groundmodelStudio.json
 ```
+
+Levels edited before the rename to Groundmodel Studio keep using their existing `groundModelsEditor.json`.
 
 You can also add them to an existing level groundmodel file. Edits remain drafts until **Save & apply**; saving the world through the editor is separate. Closing the window retains drafts in the current session, but save before exiting the game.
 
@@ -57,7 +61,7 @@ From this repository in PowerShell:
 ./tools/package.ps1
 ```
 
-The script creates and verifies `dist/groundmodels_editor.zip`. Only the `lua/` source tree is packaged, using forward slashes in ZIP entry names.
+The script creates and verifies `dist/groundmodel_studio.zip`. Only the `lua/` source tree is packaged, using forward slashes in ZIP entry names.
 
 The tests in `tests/` cover model validation, persistence with an isolated mock filesystem, and editor workflows. Run with Python 3.10+ and the `lupa` LuaJIT binding:
 

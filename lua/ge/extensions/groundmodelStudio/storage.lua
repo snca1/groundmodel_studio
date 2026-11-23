@@ -1,6 +1,6 @@
 -- Level-local ground model persistence. No files in the game installation are modified.
 local M = {}
-local model = require('ge/extensions/groundModelsEditor/model')
+local model = require('ge/extensions/groundmodelStudio/model')
 
 local function normalizeLevel(value)
   if type(value) ~= 'string' then return nil end
@@ -100,7 +100,10 @@ function M.load(levelPath)
     session.errors[#session.errors + 1] = 'Open a named level before editing ground models.'
     return session
   end
-  session.defaultPath = levelPath .. 'groundModels/groundModelsEditor.json'
+  session.defaultPath = levelPath .. 'groundModels/groundmodelStudio.json'
+  -- Levels edited before the rename keep their models in the old file name.
+  local legacyPath = levelPath .. 'groundModels/groundModelsEditor.json'
+  if not FS:fileExists(session.defaultPath) and FS:fileExists(legacyPath) then session.defaultPath = legacyPath end
   local ok, paths = pcall(function() return FS:findFiles(levelPath .. 'groundModels/', '*.json', -1, true, false) end)
   if not ok or type(paths) ~= 'table' then
     session.errors[#session.errors + 1] = 'Could not list the level groundModels folder.'
@@ -137,7 +140,7 @@ end
 
 local function preflight(session)
   if not session or not session.levelPath or session.levelPath ~= M.levelPath() then
-    return nil, 'The active level changed. Reopen or reload the Ground Models Editor.'
+    return nil, 'The active level changed. Reopen or reload the Groundmodel Studio.'
   end
   if session.errors and #session.errors > 0 then return nil, table.concat(session.errors, '\n') end
   local changed, seenPaths, owners = {}, {}, {}
@@ -210,7 +213,7 @@ function M.save(session)
     local file = entry.file
     -- Use the same virtual-filesystem staging/rename pattern as jsonWriteFile.
     local wrote, result = pcall(function()
-      local staging = file.path .. '.groundModelsEditor.tmp'
+      local staging = file.path .. '.groundmodelStudio.tmp'
       if not writeFile(staging, entry.content) or readFile(staging) ~= entry.content then return false end
       return FS:renameFile(staging, file.path) == 0
     end)

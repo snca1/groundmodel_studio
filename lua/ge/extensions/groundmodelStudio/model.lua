@@ -1,4 +1,4 @@
--- Ground Models Editor: data operations shared by the editor and standalone tests.
+-- Groundmodel Studio: data operations shared by the editor and standalone tests.
 -- No engine globals are needed by this module.
 local M = {}
 

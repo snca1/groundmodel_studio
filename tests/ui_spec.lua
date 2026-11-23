@@ -1,6 +1,6 @@
 -- Behavior smoke tests with a minimal ImGui/editor host. Run from repo root.
 package.path = 'lua/?.lua;' .. package.path
-local model = require('ge/extensions/groundModelsEditor/model')
+local model = require('ge/extensions/groundmodelStudio/model')
 local count = 0
 local function check(value, message) count = count + 1; assert(value, message) end
 local actions, edits, popup, disabled = {}, {}, nil, false
@@ -72,12 +72,12 @@ package.loaded.particles = {getMaterialsParticlesTable = function() return {{nam
 
 local activeLevel, registered, menu, shown, saves = nil, nil, nil, nil, 0
 local function makeSession(level)
-  local path = level .. 'groundModels/groundModelsEditor.json'
+  local path = level .. 'groundModels/groundmodelStudio.json'
   return {levelPath = level, defaultPath = path, errors = {},
     presets = {ASPHALT = {strength = 1, aliases = {'concrete'}, skidMarks = true}},
     files = {{path = path, data = {}, original = {}}}}
 end
-package.loaded['ge/extensions/groundModelsEditor/storage'] = {
+package.loaded['ge/extensions/groundmodelStudio/storage'] = {
   levelPath = function() return activeLevel end,
   load = makeSession,
   isDirty = function(session)
@@ -96,13 +96,23 @@ editor = {
   addWindowMenuItem = function(label, callback) menu = {label = label, callback = callback} end,
   showWindow = function(name) shown = name end,
   beginWindow = function() return true end,
-  endWindow = function() end
+  endWindow = function() end,
+  setDirty = function() editorDirty = true end
 }
+-- Undo history: commitAction runs redo now and records the action.
+local history = {}
+editor.history = {commitAction = function(_, name, data, undo, redo)
+  history[#history + 1] = {name = name, data = data, undo = undo, redo = redo}
+  redo(data)
+end}
 -- Scene objects for the usage scan, by class. Empty until the usage tests.
 local sceneObjects = {}
 local function sceneObject(item)
   return {internalName = item.internalName,
+    getId = function() return item.id end,
     getField = function(_, field) return item[field] or '' end,
+    getGroundmodelName = function() return item.groundmodelName end,
+    setGroundmodelName = function(_, value) item.groundmodelName = value end,
     getFileName = function() return item.file end}
 end
 scenetree = {
@@ -115,11 +125,16 @@ scenetree = {
     for _, items in pairs(sceneObjects) do
       for _, item in ipairs(items) do if item.name == name then return sceneObject(item) end end
     end
+  end,
+  findObjectById = function(id)
+    for _, items in pairs(sceneObjects) do
+      for _, item in ipairs(items) do if item.id == id then return sceneObject(item) end end
+    end
   end
 }
 jsonEncodePretty = function() return '{}' end
 jsonDecode = function() return {} end
-local ui = dofile('lua/ge/extensions/editor/groundModelsEditor.lua')
+local ui = dofile('lua/ge/extensions/editor/groundmodelStudio.lua')
 local function frame(buttons, values)
   actions, edits, displayed = {}, values or {}, {}
   for _, name in ipairs(buttons or {}) do actions[name] = true end
@@ -128,7 +143,7 @@ end
 local function data(level) return ui.onSerialize().sessions[level or activeLevel].files[1].data end
 
 ui.onEditorInitialized()
-check(registered == 'groundModelsEditor' and menu.label == 'Ground Models Editor', 'registers native Window menu entry')
+check(registered == 'groundmodelStudio' and menu.label == 'Groundmodel Studio', 'registers native Window menu entry')
 menu.callback()
 check(shown == registered, 'menu opens registered window')
 frame()
@@ -190,7 +205,7 @@ frame()
 check(ui.onSerialize().sessions['/levels/alpha/'].files[1].data.ROAD_NEW ~= nil, 'drafts survive extension serialization')
 
 -- Usage: built-in models referenced by the level, and saving edits as a custom copy.
-local usage = require('ge/extensions/groundModelsEditor/usage')
+local usage = require('ge/extensions/groundmodelStudio/usage')
 local fakeFile = {data = {MINE = {aliases = {'MY_ALIAS'}}, ASPHALT = {}}}
 local result = usage.resolve({files = {fakeFile}, presets = {ASPHALT = {aliases = {'concrete'}}, SAND = {}}}, {
   {name = 'my_alias', kind = 'Material', owner = 'a'}, {name = 'asphalt', kind = 'Material', owner = 'b'},
@@ -201,7 +216,7 @@ check(#result.builtIn.SAND == 1 and result.missing.NOPE, 'unoverridden and undef
 
 activeLevel = '/levels/gamma/'
 sceneObjects = {
-  TerrainMaterial = {{name = 'tm1', internalName = 'Road', groundmodelName = 'concrete'}},
+  TerrainMaterial = {{id = 11, name = 'tm1', internalName = 'Road', groundmodelName = 'concrete', file = '/levels/gamma/art/terrains/main.materials.json'}},
   Material = {{name = 'm1', groundType = 'MYSTERY', file = '/levels/gamma/art/main.materials.json'},
     {name = 'm2', groundType = 'GRAVEL', file = '/vehicles/car/main.materials.json'}}
 }
@@ -233,7 +248,7 @@ for _, field in ipairs(model.fields) do
 end
 
 -- Behavior graphs draw the selection, including hover readouts, without errors.
-local behavior = require('ge/extensions/groundModelsEditor/behavior')
+local behavior = require('ge/extensions/groundmodelStudio/behavior')
 local p = behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 4,
   strength = 1, hydrodynamicFriction = 0, defaultDepth = 0.2, shearStrength = 500})
 check(math.abs(behavior.friction(p, 0) - 1) < 1e-9, 'friction starts at static friction')
@@ -249,7 +264,7 @@ check(behavior.summary(behavior.params({defaultDepth = 0})).fluidActive == false
 drawnText = {}
 frame({'Behavior graphs', 'ROAD_GRIP *'}, {['Used in level only'] = false})
 frame()
-check(shown == 'groundModelsEditorGraphs', 'toolbar opens the behavior graphs window')
+check(shown == 'groundmodelStudioGraphs', 'toolbar opens the behavior graphs window')
 local sawAxis = false
 for _, value in ipairs(drawnText) do if value == 'Slip speed (m/s)' then sawAxis = true end end
 check(sawAxis, 'graphs window draws the friction chart for the selection')
@@ -268,4 +283,19 @@ frame({'Compare with', 'None'})
 drawnText = {}
 frame()
 check(not drew('(ASPHALT)') and drew('ROAD_GRIP'), 'comparison can be turned off')
+
+-- Assigning a groundmodel to a terrain material from the selected model, with undo.
+local road = sceneObjects.TerrainMaterial[1]
+frame({'ROAD_GRIP *', 'Assign to terrain materials', 'Assign'})
+check(road.groundmodelName == 'ROAD_GRIP', 'assign sets the terrain material groundmodel')
+check(editorDirty and history[#history].name == 'GroundmodelStudio_AssignTerrainGroundmodel', 'assignment is undoable and marks the level dirty')
+frame()
+frame({'Used in level only'}, {['Used in level only'] = true})
+check(true, 'usage list redraws after assignment')
+history[#history].undo(history[#history].data)
+check(road.groundmodelName == 'concrete', 'undo restores the previous groundmodel')
+local terrainModule = require('ge/extensions/groundmodelStudio/terrain')
+local ok, reason = terrainModule.assign(11, 'concrete')
+check(not ok and reason:find('already', 1, true), 'assigning the current groundmodel is refused')
+check(not terrainModule.assign(999, 'X'), 'missing terrain material is reported')
 print('ui_spec: ' .. count .. ' assertions passed')

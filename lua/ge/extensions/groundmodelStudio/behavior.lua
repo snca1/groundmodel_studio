@@ -4,7 +4,7 @@
 -- growing with sliding speed, and a Herschel-Bulkley style surface fluid
 -- (yield stress + consistency * speed ^ flow index). Exact engine equations and
 -- per-vehicle tire settings also affect real results. No engine globals needed.
-local model = require('ge/extensions/groundModelsEditor/model')
+local model = require('ge/extensions/groundmodelStudio/model')
 local M = {}
 
 -- BeamNG tire nodes default to this Stribeck exponent in JBeam.

@@ -1,14 +1,14 @@
--- Ground Models Editor: level-local authoring for the BeamNG World Editor.
+-- Groundmodel Studio: level-local authoring for the BeamNG World Editor.
 local M = {}
 local im = ui_imgui
 local ffi = require('ffi')
-local model = require('ge/extensions/groundModelsEditor/model')
-local storage = require('ge/extensions/groundModelsEditor/storage')
-local usage = require('ge/extensions/groundModelsEditor/usage')
-local graphs = require('ge/extensions/groundModelsEditor/graphs')
-local windowName = 'groundModelsEditor'
+local model = require('ge/extensions/groundmodelStudio/model')
+local storage = require('ge/extensions/groundmodelStudio/storage')
+local usage = require('ge/extensions/groundmodelStudio/usage')
+local graphs = require('ge/extensions/groundmodelStudio/graphs')
+local windowName = 'groundmodelStudio'
 local builtInDialogName = 'Save built-in groundmodel as custom'
-local graphsWindowName = 'groundModelsEditorGraphs'
+local graphsWindowName = 'groundmodelStudioGraphs'
 local sessions = {}
 local session, selection, widgets
 local mode = 'level'
@@ -16,6 +16,9 @@ local filter = im.ArrayChar(256)
 local onlyUsed = im.BoolPtr(false)
 local usageRefs, usageLevel = {}, nil
 local resolved = {custom = {}, builtIn = {}, missing = {}}
+local terrain = require('ge/extensions/groundmodelStudio/terrain')
+-- Rescan usage on the next frame after an assignment, undo or redo.
+terrain.onChange = function() usageLevel = nil end
 local message, messageError = '', false
 local dialog, pendingDialog
 local particles = {}
@@ -158,6 +161,51 @@ local function drawUsers(users)
   if im.CollapsingHeader1('Used in this level (' .. #users .. ')') then
     for _, line in ipairs(usage.describe(users)) do wrapped(line) end
   end
+end
+-- How a groundmodel name reads in this tool: custom plain, built-in in parentheses.
+local function modelLabel(name)
+  if name == '' then return '(none)' end
+  local upper = name:upper()
+  for _, file in ipairs(session.files) do
+    for key, data in pairs(file.data) do
+      if type(key) == 'string' and key:upper() == upper then return key end
+      for _, alias in pairs(aliasesOf(data)) do
+        if type(alias) == 'string' and alias:upper() == upper then return name .. ' -> ' .. key end
+      end
+    end
+  end
+  for key, data in pairs(session.presets) do
+    if type(key) == 'string' and key:upper() == upper then return '(' .. key .. ')' end
+    for _, alias in pairs(aliasesOf(data)) do
+      if type(alias) == 'string' and alias:upper() == upper then return name .. ' -> (' .. key .. ')' end
+    end
+  end
+  return name .. ' [not defined]'
+end
+local function drawTerrainAssign(name, note)
+  if not im.CollapsingHeader1('Assign to terrain materials') then return end
+  if note then im.TextColored(im.ImVec4(1, 0.75, 0.3, 1), note) end
+  local materials = terrain.list()
+  if #materials == 0 then wrapped('This level has no terrain materials.'); return end
+  for _, material in ipairs(materials) do
+    im.PushID1('terrainMaterial_' .. tostring(material.id))
+    local current = material.groundmodelName:upper() == name:upper()
+    if current then im.BeginDisabled() end
+    if im.Button(current and 'Assigned' or 'Assign') then
+      local ok, err = terrain.assign(material.id, name)
+      if ok then
+        status('Terrain material ' .. material.name .. ' now uses ' .. modelLabel(name)
+          .. '. Save the level (Ctrl+S) to keep it. Ctrl+Z undoes it.')
+      else status(err, true) end
+    end
+    if current then im.EndDisabled() end
+    tooltip(current and 'This terrain material already uses this groundmodel.'
+      or ('Set this terrain material\'s Ground Model to ' .. name .. '. Was: ' .. modelLabel(material.groundmodelName)))
+    im.SameLine()
+    text(material.name .. '   now: ' .. modelLabel(material.groundmodelName))
+    im.PopID()
+  end
+  wrapped('Assignments change the level immediately and are saved with the level. Use Ctrl+Z to undo.')
 end
 local function saveAll()
   local ok, result = storage.save(session)
@@ -353,6 +401,9 @@ local function drawSelection()
       end
     end
   end
+  local unsaved = not selection.preset and selection.file.original[selection.name] == nil
+  drawTerrainAssign(selection.name, unsaved
+    and 'This model is not saved yet. Use Save & apply so the physics can find it after you assign it.' or nil)
   drawFields(data, readOnly)
   if not selection.preset then
     local errors = model.validateModel(selection.name, data)
@@ -552,7 +603,7 @@ local function graphsContext()
   }
 end
 local function onEditorGui()
-  if editor.beginWindow(windowName, 'Ground Models Editor') then
+  if editor.beginWindow(windowName, 'Groundmodel Studio') then
     syncLevel()
     if not session then
       wrapped('Open a level to create and edit its groundmodels.')
@@ -605,7 +656,7 @@ end
 local function onEditorInitialized()
   editor.registerWindow(windowName, im.ImVec2(1000, 760))
   editor.registerWindow(graphsWindowName, im.ImVec2(760, 720))
-  editor.addWindowMenuItem('Ground Models Editor', show)
+  editor.addWindowMenuItem('Groundmodel Studio', show)
   collisionNames()
 end
 local function onSerialize()

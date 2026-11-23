@@ -5,16 +5,17 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $sourceRoot = Join-Path $projectRoot 'lua'
 $distRoot = Join-Path $projectRoot 'dist'
-$archivePath = Join-Path $distRoot 'groundmodels_editor.zip'
-$stagingPath = Join-Path $distRoot 'groundmodels_editor.zip.tmp'
+$archivePath = Join-Path $distRoot 'groundmodel_studio.zip'
+$stagingPath = Join-Path $distRoot 'groundmodel_studio.zip.tmp'
 
 $requiredEntries = @(
-    'lua/ge/extensions/editor/groundModelsEditor.lua',
-    'lua/ge/extensions/groundModelsEditor/model.lua',
-    'lua/ge/extensions/groundModelsEditor/storage.lua',
-    'lua/ge/extensions/groundModelsEditor/usage.lua',
-    'lua/ge/extensions/groundModelsEditor/behavior.lua',
-    'lua/ge/extensions/groundModelsEditor/graphs.lua'
+    'lua/ge/extensions/editor/groundmodelStudio.lua',
+    'lua/ge/extensions/groundmodelStudio/model.lua',
+    'lua/ge/extensions/groundmodelStudio/storage.lua',
+    'lua/ge/extensions/groundmodelStudio/usage.lua',
+    'lua/ge/extensions/groundmodelStudio/behavior.lua',
+    'lua/ge/extensions/groundmodelStudio/graphs.lua',
+    'lua/ge/extensions/groundmodelStudio/terrain.lua'
 )
 foreach ($entry in $requiredEntries) {
     if (-not (Test-Path -LiteralPath (Join-Path $projectRoot $entry) -PathType Leaf)) {

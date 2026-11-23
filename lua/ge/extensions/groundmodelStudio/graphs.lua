@@ -1,9 +1,9 @@
 -- Ground Model Behavior window: charts for the groundmodel selected in the
--- Ground Models Editor. Drawn with the ImGui draw list; values come from behavior.lua.
+-- Groundmodel Studio. Drawn with the ImGui draw list; values come from behavior.lua.
 local M = {}
 local im = ui_imgui
-local behavior = require('ge/extensions/groundModelsEditor/behavior')
-local model = require('ge/extensions/groundModelsEditor/model')
+local behavior = require('ge/extensions/groundmodelStudio/behavior')
+local model = require('ge/extensions/groundmodelStudio/model')
 
 local compareLabel = '(ASPHALT)'
 local frictionRange = im.FloatPtr(20)
@@ -275,7 +275,7 @@ end
 function M.draw(ctx)
   palette()
   if not ctx or type(ctx.data) ~= 'table' then
-    wrapped('Select a groundmodel in the Ground Models Editor to see how it behaves.')
+    wrapped('Select a groundmodel in the Groundmodel Studio to see how it behaves.')
     return
   end
   local p = behavior.params(ctx.data)
