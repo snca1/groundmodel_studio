@@ -15,7 +15,7 @@ for _, name in ipairs({'TextUnformatted', 'TextWrapped', 'SetTooltip', 'SameLine
     'SetNextItemWidth', 'PushID1', 'PopID', 'EndCombo', 'EndChild', 'TextColored', 'SetClipboardText',
     'SetNextWindowSize', 'EndPopup', 'PushStyleColor2', 'PopStyleColor', 'BeginTooltip', 'EndTooltip',
     'PushTextWrapPos', 'PopTextWrapPos', 'EndTabItem', 'EndTabBar', 'EndTable', 'TableSetupColumn',
-    'TableHeadersRow', 'TableNextRow', 'TableNextColumn', 'ProgressBar', 'ImDrawList_AddLine',
+    'TableHeadersRow', 'TableNextRow', 'TableNextColumn', 'ProgressBar', 'ImDrawList_AddLine', 'ImDrawList_AddTriangleFilled',
     'ImDrawList_AddRectFilled', 'ImDrawList_AddText1', 'ImDrawList_AddCircle', 'ImDrawList_AddCircleFilled'}) do
   im[name] = function() end
 end
@@ -276,6 +276,19 @@ check(behavior.dragStress(behavior.params({defaultDepth = 0.5, flowBehaviorIndex
 local floatDepth, grounded = behavior.floatDepth(behavior.params({defaultDepth = 0.5, fluidDensity = 1000}), 80)
 check(math.abs(floatDepth - 0.08) < 1e-9 and not grounded, 'fluid density sets buoyancy: 80 kg/m2 floats 8 cm deep in density 1000')
 check(select(2, behavior.floatDepth(behavior.params({defaultDepth = 0.1, fluidDensity = 100}), 80)), 'too light a fluid lets bodies reach the hard ground')
+-- Wheel at speed.
+local hard = behavior.wheel(behavior.params({}), {speed = 20, load = 400})
+check(hard.sink == 0 and hard.drag == 0 and math.abs(hard.support - 400 * 9.81) < 1e-6, 'no fluid layer: no drag and the full weight is on the ground')
+local sand = behavior.params({defaultDepth = 0.1, fluidDensity = 25000, flowConsistencyIndex = 6700, flowBehaviorIndex = 0.25, dragAnisotropy = 0.5})
+local still, rolling = behavior.wheel(sand, {speed = 0, load = 400}), behavior.wheel(sand, {speed = 15, load = 400})
+check(still.drag == 0 and rolling.drag > 0, 'fluid drag on the wheel needs speed')
+check(rolling.lift > 0 and rolling.support < still.support, 'anisotropy lifts the wheel at speed and takes weight off the hard ground')
+check(still.onGround and math.abs(still.sink - 0.1) < 1e-9 and still.buoyancy > 0, 'a heavy wheel sinks to the hard ground and is partly buoyed')
+local evenWheel = behavior.wheel(behavior.params({defaultDepth = 0.1, fluidDensity = 25000, flowConsistencyIndex = 6700, dragAnisotropy = 0}), {speed = 15, load = 400})
+check(math.abs(evenWheel.lift) < 1e-6, 'no anisotropy: front and rear drag cancel vertically')
+local float = behavior.wheel(behavior.params({defaultDepth = 1, fluidDensity = 25000}), {speed = 5, load = 200})
+check(float.floating and float.support == 0 and float.grip == 0 and float.sink < 1, 'a light wheel in deep dense fluid floats with no grip')
+check(behavior.wheel(sand, {speed = 15, load = 400, slip = 0.5}).slipSpeed == 7.5, 'slip setting is a share of the speed')
 check(behavior.params({hydrodnamicFriction = 0.2}).hydrodynamicFriction == 0.2, 'graphs use the legacy friction spelling like the engine')
 check(behavior.summary(behavior.params({defaultDepth = 0})).fluidActive == false, 'zero depth reports no fluid layer')
 
@@ -286,6 +299,9 @@ check(shown == 'groundmodelStudioGraphs', 'toolbar opens the behavior graphs win
 local sawAxis = false
 for _, value in ipairs(drawnText) do if value == 'Slip speed (m/s)' then sawAxis = true end end
 check(sawAxis, 'graphs window draws the friction chart for the selection')
+local sawWheel = false
+for _, value in ipairs(drawnText) do if value == 'Speed (km/h)' then sawWheel = true end end
+check(sawWheel, 'graphs window draws the wheel-at-speed charts')
 hover = true
 local ok, err = pcall(frame)
 hover = false
