@@ -367,6 +367,24 @@ On a single horizontal plate (no volume), ρ 1000 at 0.35 m depth pushed upward 
 5. **Depth diagram.** The hard ground is at terrain − `defaultDepth`. Tires without enough buoyant surface go all the way down to it.
 6. **Shear strength.** Tooltip and graph should say no effect was measurable in these tests, instead of claiming a yield floor.
 
+## Wheel at speed (derived, not measured on a real wheel)
+
+The **Wheel at speed** tab combines the measured rules for a single tire rolling without slip:
+
+- **Tread:** a cylinder of radius r and width w. The part below the terrain surface is submerged.
+- **Speed into the fluid:** a tread element at angle θ from the bottom moves along its normal at v·sin θ. The front (θ > 0) moves down into the fluid and gets the full K·|v_n|ⁿ. The rear moves up out of it and gets × (1 − anisotropy).
+- **Drag:** the horizontal parts of the element forces add up as drag.
+- **Lift:** the vertical parts cancel without anisotropy and give net lift with it.
+- **Buoyancy:** fluidDensity × g × w × the submerged cross-section of the circle.
+- **Sinkage:** the wheel sinks until buoyancy + lift carry its weight. If they can't, it reaches the hard ground at `defaultDepth`, and only the remaining weight presses on the ground.
+- **Grip:** μ(slip speed) × the weight on the hard ground.
+
+Example: a 400 kg wheel, 0.7 m × 0.22 m, at 10% slip on `GLAMIS_SAND`:
+- **Buoyancy** carries about 1.8 kN of the wheel's 3.9 kN, so about 46% of the load is not available for grip.
+- **Drag** is about 7% of the weight at 18 km/h and about 11% at 108 km/h.
+
+This is a prediction. Real tires deform, have sidewall and tread triangles at various angles, and use load-sensitive friction. Checking it against a real vehicle is listed below.
+
 ## Open questions (not tested)
 
 - Does `shearStrength` act on tire nodes specifically? Tires have `softnessCoef` and `treadCoef`, which these probes didn't exercise. It could also matter under conditions not tested here, such as large contact pressure, partial submersion or static meshes.
@@ -375,3 +393,4 @@ On a single horizontal plate (no volume), ρ 1000 at 0.35 m depth pushed upward 
 - `roughnessCoefficient` was not tested.
 - Tire load sensitivity (`noLoadCoef`, `fullLoadCoef`, `loadSensitivitySlope`) scales grip and was disabled on the probes.
 - Is the stable +0.17 exponent offset and ×1.05 speed scale an engine constant, or an effect of the rigid probe? A test with a real vehicle's tire would settle it.
+- Do the wheel-at-speed predictions (buoyancy taking load off the tire, drag share, lift from anisotropy) match a real vehicle rolling through deep sand or mud?
