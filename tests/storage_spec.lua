@@ -56,10 +56,20 @@ FS = {
     files[to] = jsonDecode(texts[to])
     return 0
   end,
-  findFiles = function(_, prefix)
+  findFiles = function(_, prefix, _, _, _, directories)
     local result = {}
+    if directories then
+      -- Immediate subfolders of prefix, as the game lists level folders.
+      local seen = {}
+      for path in pairs(texts) do
+        local name = path:sub(1, #prefix) == prefix and path:sub(#prefix + 1):match('^([^/]+)/')
+        if name and not seen[name] then seen[name] = true; result[#result + 1] = prefix .. name end
+      end
+      return result
+    end
     for path in pairs(texts) do
-      if path:sub(1, #prefix) == prefix and path:sub(-5) == '.json' then result[#result + 1] = path end
+      -- The game's filesystem matches folder names case-insensitively (maps ship groundmodels/ too).
+      if path:sub(1, #prefix):lower() == prefix:lower() and path:sub(-5) == '.json' then result[#result + 1] = path end
     end
     return result
   end
@@ -229,6 +239,23 @@ test('invalid source JSON blocks saving and remains intact', function()
   assert(#session.errors == 1)
   getFile(session, target).data.MUD = {defaultDepth = 0.4}
   assert(not storage.save(session) and #writes == 0 and texts[source] == 'unparseable')
+end)
+
+test('other installed levels are offered read only as groundmodel sources', function()
+  fixture(source, {MINE = {strength = 1}})
+  fixture('/levels/glamis/groundmodels/groundmodels.json', {DUNE_SAND = {defaultDepth = 0.3}, SAND = {strength = 0.9}})
+  fixture('/levels/glamis/groundmodels/extra.json', {HARDPACK = {strength = 1}})
+  fixture('/levels/empty_map/groundModels/nothing.json', {})
+  texts['/levels/broken_map/groundModels/bad.json'] = 'unparseable'
+  fixture('/levels/no_models/main.level.json', {})
+  local found, errors = storage.levelSources(level)
+  assert(#found == 1 and found[1].name == 'glamis' and found[1].levelPath == '/levels/glamis/', 'only levels with models, not the current one')
+  assert(#found[1].files == 2 and found[1].files[1].path == '/levels/glamis/groundmodels/extra.json', 'files sorted by path')
+  assert(found[1].files[2].data.DUNE_SAND.defaultDepth == 0.3 and found[1].files[2].level == 'glamis')
+  assert(#errors == 1 and errors[1]:find('broken_map', 1, true), 'unreadable files are reported')
+  local all = storage.levelSources()
+  assert(#all == 2 and all[2].name == 'test_level', 'without a current level every level is listed')
+  assert(#writes == 0, 'scanning never writes')
 end)
 
 test('reload uses environment and collision APIs', function()

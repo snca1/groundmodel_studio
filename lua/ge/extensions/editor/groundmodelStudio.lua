@@ -17,6 +17,9 @@ local filter = im.ArrayChar(256)
 local onlyUsed = im.BoolPtr(false)
 local usageRefs, usageLevel = {}, nil
 local resolved = {custom = {}, builtIn = {}, missing = {}}
+-- Groundmodels from other installed levels (read only), scanned on demand.
+-- sourceKey is the chosen level's path; nil shows the base-game presets.
+local sources, sourceErrors, sourcesLevel, sourceKey = nil, {}, nil, nil
 local terrain = require('ge/extensions/groundmodelStudio/terrain')
 -- Rescan usage on the next frame after an assignment, undo or redo.
 terrain.onChange = function() usageLevel = nil end
@@ -53,8 +56,11 @@ local function resetScratch()
   if selection then selection.scratch, selection.baseline = nil, nil end
   widgets, rawBuffer, rawError = nil, nil, nil
 end
+-- A model from another level: a preset entry whose file is that level's (read-only) file.
+local function fromOtherLevel() return selection and selection.preset and selection.file ~= nil end
 local function selectedData()
   if not selection or not session then return nil end
+  if fromOtherLevel() then return selection.file.data[selection.name] end
   if selection.preset then
     local preset = session.presets[selection.name]
     if selection.builtIn and type(preset) == 'table' then
@@ -75,6 +81,30 @@ end
 local function scanUsage()
   usageRefs = session and usage.scan(session.levelPath) or {}
   usageLevel = session and session.levelPath
+end
+local function scanSources()
+  sources, sourceErrors = storage.levelSources(session and session.levelPath)
+  sourcesLevel = session and session.levelPath
+end
+local function ensureSources()
+  if not sources or sourcesLevel ~= (session and session.levelPath) then scanSources() end
+  return sources
+end
+local function currentSource()
+  if not sourceKey then return nil end
+  for _, source in ipairs(ensureSources()) do
+    if source.levelPath == sourceKey then return source end
+  end
+  sourceKey = nil
+end
+local function sourceCount(source)
+  local count = 0
+  for _, file in ipairs(source.files) do
+    for name, data in pairs(file.data) do
+      if type(name) == 'string' and type(data) == 'table' then count = count + 1 end
+    end
+  end
+  return count
 end
 local function defaultFile()
   for _, file in ipairs(session.files) do
@@ -350,7 +380,7 @@ local function drawSelection()
     end
     return
   elseif type(data) ~= 'table' then
-    wrapped(mode == 'presets' and 'Choose a base-game preset to inspect its parameters, then copy it into this level.'
+    wrapped(mode == 'presets' and 'Choose a base-game preset or another level\'s groundmodel to inspect its parameters, then copy it into this level.'
       or 'Select a groundmodel, create a new surface, or use a base-game preset as a starting point.')
     return
   end
@@ -362,6 +392,14 @@ local function drawSelection()
     im.SameLine()
     if im.Button('Copy model name') then im.SetClipboardText(selection.name) end
     drawUsers(usersOf(nil, selection.name, true))
+  elseif fromOtherLevel() then
+    text(selection.name .. '   from ' .. selection.file.level)
+    wrapped(selection.file.path)
+    wrapped('Defined by another installed level (read only). Copy it into this level to use or edit it. The copy keeps its name unless this level already uses it, and omits its aliases so it does not take over other surfaces.')
+    if im.Button('Copy to this level...') then createDialog(model.fromPreset(data), selection.name) end
+    tooltip('Creates a draft in this level. Save & apply, then assign it to terrain materials.')
+    im.SameLine()
+    if im.Button('Copy model name') then im.SetClipboardText(selection.name) end
   elseif selection.preset then
     text(selection.name)
     wrapped('Base-game preset (read only). Copies use a new name and omit the preset aliases to avoid changing other surfaces.')
@@ -378,15 +416,32 @@ local function drawSelection()
     end
     im.SameLine()
     if im.Button('Delete...') then openDialog('Delete groundmodel', {name = selection.name, file = selection.file}) end
-    if im.BeginCombo('Load preset values', 'Choose a base-game preset...') then
+    if im.BeginCombo('Load preset values', 'Choose a preset or map model...') then
+      text('Base game')
       for _, name in ipairs(model.sortedKeys(session.presets)) do
         if type(session.presets[name]) == 'table' and im.Selectable1(name, false) then
-          openDialog('Replace parameters', {name = name, targetName = selection.name, file = selection.file})
+          openDialog('Replace parameters', {name = name, sourceData = session.presets[name], targetName = selection.name, file = selection.file})
         end
+      end
+      for _, source in ipairs(ensureSources()) do
+        im.Separator()
+        text(source.name)
+        im.PushID1('loadFrom_' .. source.levelPath)
+        for _, file in ipairs(source.files) do
+          im.PushID1(file.path)
+          for _, name in ipairs(model.sortedKeys(file.data)) do
+            if type(name) == 'string' and type(file.data[name]) == 'table' and im.Selectable1('  ' .. name, false) then
+              openDialog('Replace parameters', {name = name .. ' from ' .. source.name, sourceData = file.data[name],
+                targetName = selection.name, file = selection.file})
+            end
+          end
+          im.PopID()
+        end
+        im.PopID()
       end
       im.EndCombo()
     end
-    tooltip('Replaces physics parameters; keeps this model name and aliases.')
+    tooltip('Replaces physics parameters with a base-game preset or a model from another installed level; keeps this model name and aliases.')
     if session.presets[selection.name] then wrapped('This level definition overrides the base-game model with the same name.') end
     if im.Button('Copy model name') then im.SetClipboardText(selection.name) end
     tooltip('Use this name in Terrain Material Library > Ground Model, or as a material groundType.')
@@ -407,9 +462,12 @@ local function drawSelection()
       end
     end
   end
-  local unsaved = not selection.preset and selection.file.original[selection.name] == nil
-  drawTerrainAssign(selection.name, unsaved
-    and 'This model is not saved yet. Use Save & apply so the physics can find it after you assign it.' or nil)
+  -- Another level's model is not defined here, so its name cannot be assigned until it is copied.
+  if not fromOtherLevel() then
+    local unsaved = not selection.preset and selection.file.original[selection.name] == nil
+    drawTerrainAssign(selection.name, unsaved
+      and 'This model is not saved yet. Use Save & apply so the physics can find it after you assign it.' or nil)
+  end
   drawFields(data, readOnly)
   if not selection.preset then
     local errors = model.validateModel(selection.name, data)
@@ -426,14 +484,38 @@ end
 local function drawList()
   if im.RadioButton1('Level models', mode == 'level') then mode = 'level'; clearSelection() end
   im.SameLine()
-  if im.RadioButton1('Base presets', mode == 'presets') then mode = 'presets'; clearSelection() end
+  if im.RadioButton1('Presets & maps', mode == 'presets') then mode = 'presets'; clearSelection() end
+  tooltip('Browse the base-game presets and the groundmodels of every other installed level, including maps from active mods.')
+  local source = mode == 'presets' and currentSource() or nil
+  if mode == 'presets' then
+    im.SetNextItemWidth(-1)
+    if im.BeginCombo('##source', source and (source.name .. ' (' .. sourceCount(source) .. ')') or 'Base game (OEM)') then
+      if im.Selectable1('Base game (OEM)', source == nil) then sourceKey = nil; clearSelection() end
+      tooltip('/art/groundmodels.json')
+      for _, item in ipairs(ensureSources()) do
+        if im.Selectable1(item.name .. ' (' .. sourceCount(item) .. ')', item == source) then sourceKey = item.levelPath; clearSelection() end
+        tooltip(item.levelPath .. 'groundModels/')
+      end
+      if #sources == 0 then text('  No other installed level defines groundmodels.') end
+      im.EndCombo()
+    end
+    tooltip('Where to take groundmodels from: the base game, or another installed level. Only maps from active mods are found.')
+    if sources and #sourceErrors > 0 then
+      im.TextColored(im.ImVec4(1, 0.7, 0.3, 1), #sourceErrors .. ' level groundmodel file(s) could not be read')
+      tooltip(table.concat(sourceErrors, '\n'))
+    end
+  end
   im.SetNextItemWidth(-1)
   im.InputTextWithHint('##filter', 'Search names / aliases', filter, im.ArraySize(filter))
   im.Checkbox('Used in level only', onlyUsed)
   tooltip('Show only groundmodels referenced by this level\'s terrain materials or by materials defined in the level folder.')
   im.SameLine()
-  if im.Button('Rescan') then scanUsage() end
-  tooltip('Scan the level again, for example after changing a terrain material\'s Ground Model.')
+  if im.Button('Rescan') then
+    scanUsage()
+    if mode == 'presets' then scanSources() end
+  end
+  tooltip(mode == 'presets' and 'Scan the level and the installed levels\' groundmodel files again.'
+    or 'Scan the level again, for example after changing a terrain material\'s Ground Model.')
   local query = ffi.string(filter):lower()
   local customCount, builtInCount = 0, 0
   -- Custom (level) models show their plain name; built-in (OEM) models are in parentheses.
@@ -446,7 +528,7 @@ local function drawList()
     if preset then builtInCount = builtInCount + 1 else customCount = customCount + 1 end
     local selected = selection and selection.name == name and selection.file == file and selection.preset == preset
       and selection.builtIn == (builtIn or false)
-    local dirty = file and not model.equal(data, file.original[name])
+    local dirty = file and not preset and not model.equal(data, file.original[name])
     local invalid = type(name) ~= 'string' or type(data) ~= 'table'
     local label = builtIn and ('(' .. displayName .. ')') or displayName
     local uses = #users > 0 and ('  [' .. #users .. (#users == 1 and ' use]' or ' uses]')) or ''
@@ -456,7 +538,18 @@ local function drawList()
     if #users > 0 then tooltip(table.concat(usage.describe(users), '\n')) end
   end
   im.BeginChild1('##modelList', im.ImVec2(0, -28), true)
-  if mode == 'presets' then
+  if mode == 'presets' and source then
+    -- Another level's models: grouped by file, read only, not used by this level.
+    for _, file in ipairs(source.files) do
+      im.PushID1(file.path)
+      text('  ' .. file.path:match('[^/]+$'))
+      tooltip(file.path)
+      for _, name in ipairs(model.sortedKeys(file.data)) do
+        if type(name) == 'string' and type(file.data[name]) == 'table' then entry(file, name, file.data[name], true, false, {}) end
+      end
+      im.PopID()
+    end
+  elseif mode == 'presets' then
     for _, name in ipairs(model.sortedKeys(session.presets)) do
       entry(nil, name, session.presets[name], true, false, usersOf(nil, name, true))
     end
@@ -493,7 +586,8 @@ local function drawList()
     end
   end
   im.EndChild()
-  if mode == 'presets' then text(tostring(builtInCount) .. ' presets')
+  if source then text(builtInCount .. ' models in ' .. source.name)
+  elseif mode == 'presets' then text(tostring(builtInCount) .. ' presets')
   else text(customCount .. ' custom, ' .. builtInCount .. ' (built-in)') end
 end
 local function drawDialog()
@@ -560,7 +654,7 @@ local function drawDialog()
     elseif dialog.kind == 'Replace parameters' then
       wrapped('Replace the parameters of ' .. dialog.targetName .. ' with ' .. dialog.name .. '? The model name and aliases are kept.')
       if im.Button('Replace in draft') then
-        local value = model.fromPreset(session.presets[dialog.name])
+        local value = model.fromPreset(dialog.sourceData)
         value.aliases = model.clone(dialog.file.data[dialog.targetName].aliases or {})
         dialog.file.data[dialog.targetName] = value
         widgets, rawBuffer = nil, nil
@@ -601,9 +695,24 @@ local function graphsContext()
       candidates[#candidates + 1] = {label = '(' .. name .. ')', data = session.presets[name]}
     end
   end
+  -- Other levels' models, once they have been scanned (Presets & maps or Load preset values).
+  if sources and sourcesLevel == session.levelPath then
+    for _, source in ipairs(sources) do
+      for _, file in ipairs(source.files) do
+        for _, name in ipairs(model.sortedKeys(file.data)) do
+          if type(name) == 'string' and type(file.data[name]) == 'table' then
+            candidates[#candidates + 1] = {label = name .. ' [' .. source.name .. ']', data = file.data[name]}
+          end
+        end
+      end
+    end
+  end
+  local name, kind = selection.name, 'Custom'
+  if fromOtherLevel() then name, kind = name .. ' [' .. selection.file.level .. ']', 'From ' .. selection.file.level
+  elseif selection.preset then name, kind = '(' .. name .. ')', 'Built-in (OEM)' end
   return {
-    name = selection.preset and ('(' .. selection.name .. ')') or selection.name,
-    kind = selection.preset and 'Built-in (OEM)' or 'Custom',
+    name = name,
+    kind = kind,
     data = data,
     candidates = candidates
   }
@@ -654,7 +763,7 @@ local function onEditorGui()
   editor.endWindow()
 end
 local function show()
-  usageLevel = nil -- rescan whenever the window is opened
+  usageLevel, sources = nil, nil -- rescan whenever the window is opened
   syncLevel()
   collisionNames()
   editor.showWindow(windowName)
@@ -673,6 +782,7 @@ local function onDeserialized(data)
   sessions = data and data.sessions or {}
   session = nil
   usageRefs, usageLevel = {}, nil
+  sources, sourceErrors, sourcesLevel, sourceKey = nil, {}, nil, nil
   dialog, pendingDialog = nil, nil
   clearSelection()
 end

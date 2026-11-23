@@ -89,7 +89,13 @@ package.loaded['ge/extensions/groundmodelStudio/storage'] = {
     for _, file in ipairs(session.files) do file.original = model.clone(file.data) end
     return true, 'Saved.'
   end,
-  reload = function() return true, 'Reloaded.' end
+  reload = function() return true, 'Reloaded.' end,
+  -- Another installed level (for example a mod map) with its own groundmodels.
+  levelSources = function(except)
+    if except == '/levels/glamis/' then return {}, {} end
+    return {{levelPath = '/levels/glamis/', name = 'glamis', files = {{path = '/levels/glamis/groundmodels/groundmodels.json',
+      level = 'glamis', data = {DUNE_SAND = {defaultDepth = 0.3, aliases = {'sand'}}, ASPHALT = {strength = 0.5}}}}}}, {}
+  end
 }
 editor = {
   registerWindow = function(name) registered = registered or name end,
@@ -158,12 +164,32 @@ check(data().NEW_SURFACE.staticFrictionCoefficient == 0.42 and data().NEW_SURFAC
 frame({'Save & apply'})
 check(saves == 1, 'save action calls storage')
 
-frame({'Base presets', 'ASPHALT'})
+frame({'Presets & maps', 'ASPHALT'})
 frame({'Copy preset to level...', 'Create draft'})
 check(data().ASPHALT_CUSTOM and #data().ASPHALT_CUSTOM.aliases == 0, 'preset copy has independent name and aliases')
 check(ui.onSerialize().sessions[activeLevel].presets.ASPHALT.aliases[1] == 'concrete', 'preset source remains intact')
 frame({'Rename...', 'Rename in draft'}, {Name = 'ROAD_NEW'})
 check(not data().ASPHALT_CUSTOM and data().ROAD_NEW.aliases[1] == 'ASPHALT_CUSTOM', 'rename preserves old name as alias')
+
+-- Groundmodels from other installed levels (mod maps, user-folder levels).
+frame({'Presets & maps', '##source', 'glamis (2)'})
+frame({'DUNE_SAND'})
+check(displayed['Default depth (m)'] == 0.3, 'map model values are shown')
+frame({'Copy to this level...', 'Create draft'})
+check(data().DUNE_SAND and data().DUNE_SAND.defaultDepth == 0.3, 'map model copies into the level under its own name')
+check(#data().DUNE_SAND.aliases == 0, 'map model copy omits the map aliases')
+frame({'Presets & maps', 'DUNE_SAND'})
+frame({'Copy to this level...', 'Create draft'})
+check(data().DUNE_SAND_2 and data().DUNE_SAND.defaultDepth == 0.3, 'a second copy gets a free name')
+data().DUNE_SAND_2 = nil
+frame({'Level models', 'ROAD_NEW *'})
+frame({'Load preset values', '  ASPHALT', 'Replace in draft'})
+check(data().ROAD_NEW.strength == 0.5 and data().ROAD_NEW.aliases[1] == 'ASPHALT_CUSTOM', 'load values from a map model keeps name and aliases')
+frame({'Load preset values', 'ASPHALT', 'Replace in draft'})
+check(data().ROAD_NEW.strength == 1, 'base-game presets still load')
+frame({'Presets & maps', '##source', 'Base game (OEM)'})
+frame({'Level models'})
+data().DUNE_SAND = nil
 
 data().LEGACY = {hydrodnamicFriction = 0.15, flowBehaviourIndex = 0.9}
 frame({'LEGACY *'})
