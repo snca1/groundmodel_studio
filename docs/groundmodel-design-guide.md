@@ -18,11 +18,11 @@ Reference vehicles, measured on 2026-11-22:
 | `stribeckVelocity` (vs) | The static→sliding change happens around **1.05 × vs × tire stribeckVelMult** of slip speed (m/s). The tire's stribeckExponent (+0.17) sets how sharp it is. | Where grip changes with slip |
 | `hydrodynamicFriction` (h) | Adds **h × slip speed** to μ, at any slip. | Extra bite from wheelspin (paddle effect); locked wheels plough harder |
 | `strength` | Multiplies all friction, including h. | Final calibration |
-| `defaultDepth` (d) | Hard ground sits at **terrain − d**. Tires and bodies sink to it unless buoyancy + lift carry them. **d = 0 turns every fluid parameter off.** | Sinkage at rest |
+| `defaultDepth` (d) | Hard ground sits at **terrain − d**. Tires and bodies sink to it unless buoyancy + lift carry them. Ground grip comes only from the hard ground: **a floating tire has none**, but still moves by spinning against the fluid. **d = 0 turns every fluid parameter off.** | Sinkage at rest |
 | `fluidDensity` (ρ) | **Buoyancy only** (ρ·g·depth on submerged surfaces, tires included). No speed drag. Buoyancy **takes load off the hard ground and costs grip** (table in section 2). | Making light vehicles ride higher or float |
-| `flowConsistencyIndex` (K) | Drag stress K·vⁿ on submerged surfaces moving into the fluid. Sand resistance on vehicles rises roughly in proportion (×2 K → ×1.6–1.7 resistance). | Rolling resistance in the soft layer |
+| `flowConsistencyIndex` (K) | Drag stress K·|u|ⁿ on submerged surfaces, against their motion in any direction (also sliding along themselves). Sand resistance on vehicles rises roughly in proportion (×2 K → ×1.6–1.7 resistance). A spinning tire drags the fluid back and gets **pushed forward**: ×2 K → ×1.8 thrust. | Rolling resistance and wheelspin traction in the soft layer |
 | `flowBehaviorIndex` (n) | Exponent on speed. 0.15 is almost flat from a crawl to 72 km/h; 0.25 rises slowly; 1 is linear. | How resistance changes with speed |
-| `dragAnisotropy` (a) | Surfaces moving **up** get (1 − a) of the drag. On a rolling tire the rear is moving up, so a lowers resistance and lifts the wheel. | Planing at speed, easier climbing out |
+| `dragAnisotropy` (a) | Surfaces moving **up** get (1 − a × upward share of the motion) of the drag: straight up (1 − a), 45° up (1 − 0.71 a); horizontal motion is unchanged. On a rolling tire the rear is moving up, so a lowers resistance and lifts the wheel. It also trims wheelspin thrust slightly (a 0 → 1: −17%). | Planing at speed, easier climbing out |
 | `shearStrength` | **No measurable effect** on drag, support or friction (probes and vehicles). | Nothing; leave it at 0 or as is |
 | `roughnessCoefficient` | **No measurable effect** on towing resistance, 0–0.5, on hard ground or sand. | Untested beyond that; leave as is |
 | `collisiontype`, `skidMarks` | Particles and marks only; no grip change. | Looks |
@@ -46,7 +46,7 @@ Reference vehicles, measured on 2026-11-22:
 Light vehicles lose the most. The cylinder wheel model in the graphs window predicts about twice this loss, because tire load sensitivity raises μ as the load drops.
 
 **Fluid drag on tires.**
-- The Wheel at speed model matches the real vehicles within about ±20% at depth 0.1 (table in [physics-measurements.md](physics-measurements.md#wheel-at-speed-derived-not-measured-on-a-real-wheel)).
+- The Wheel at speed model (full-velocity drag, sidewalls, wheelspin) predicts wheelspin thrust within about 6% and sliding drag within 15%. Rolling drag reads about 30% low at 5–10 m/s, because real tires turn a little slower than they move ([fluid-traction-measurements.md](fluid-traction-measurements.md#wheel-model)).
 - At depth 0.06–0.08 it over-predicts by about 1.1–1.4× at 5–10 m/s and 1.6–1.8× at 20 m/s. Real tires start to plane at speed, and their flattened contact patch submerges less tread than a rigid circle.
 - The triangle `dragCoef` of tires (11–15) does not reduce fluid drag or buoyancy the way it might suggest.
 
@@ -104,7 +104,7 @@ Rules of thumb from this table:
 7. **Anisotropy.**
    - 0.5–0.8 lowers resistance about 15–35% compared with 0 (from the a 0 / 0.5 / 1 runs) and lifts tires at speed: a planing or floaty feel.
    - 0 makes climbing out of the layer as hard as pushing in.
-8. **Check** the result in **Behavior graphs → Wheel at speed**. Remember that it over-predicts drag at shallow depth and grip loss from buoyancy. For final numbers, re-run the vehicle tow test (section 6).
+8. **Check** the result in **Behavior graphs → Wheel at speed**. Set the tire size and use the wheelspin slider: floating wheels move only by wheelspin. Remember that rolling drag reads about 30% low at 5–10 m/s and high at 20 m/s in shallow sand, and that grip loss from buoyancy is over-predicted. For final numbers, re-run the vehicle tow test (section 6).
 
 ## 4. GLAMIS_SAND_RESEARCH
 
@@ -157,7 +157,9 @@ The biggest change from the stock sand is grip. The stock density of 25000 lets 
 - **Load-dependent sinkage:** in real sand, heavier tires sink deeper and have more resistance per unit of weight. In BeamNG that only comes from buoyancy, which also removes grip, so the research model keeps sinkage the same for all vehicles.
 - **Bearing strength:** `shearStrength` does nothing measurable.
 - **Ripples and whoops:** `roughnessCoefficient` showed no effect on towing resistance. Model those with terrain shape instead.
-- **Not tested yet:** lateral (cornering) grip, climbing slopes, how wheelspin traction looks in practice under power, and other vehicles' tires.
+- **Wheelspin traction** in fluid was measured on the UTV ([fluid-traction-measurements.md](fluid-traction-measurements.md)): floating at depth 0.3 it still pulls 0.46 × weight held still at full throttle, all from the fluid.
+- **Tire pressure** (4.6–29 psi) changes fluid sinkage, thrust and drag by 10% or less; it mainly changes rolling resistance on every surface.
+- **Not tested yet:** lateral (cornering) grip, climbing slopes, and wheelspin traction on other vehicles' tires.
 
 ## 6. Re-testing quickly
 

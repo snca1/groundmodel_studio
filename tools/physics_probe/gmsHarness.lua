@@ -43,7 +43,7 @@ function M.place(pos, yawDeg, id)
   local h = core_terrain.getTerrainHeight(pos)
   veh:setPosRot(pos.x, pos.y, h + (M.nextDrop or M.dropHeight or 0.05), q.x, q.y, q.z, q.w)
 end
--- test: {name, gm = {...}, run = {...vlua opts}, start = {x,y}, settle = s}
+-- test: {name, gm = {...}, run = {...vlua opts}, start = {x,y}, settle = s, veh = id, ext, pre = vlua}
 function M.enqueue(tests) for _, t in ipairs(tests) do M.queue[#M.queue + 1] = t end end
 function M.status() return {current = M.current and M.current.name, state = state, queued = #M.queue, log = M.log} end
 function M.clear() M.queue = {}; M.current = nil; state = nil end
@@ -57,6 +57,8 @@ function M.onUpdate(dtReal, dtSim)
     if FS:fileExists(file(t)) then FS:removeFile(file(t)) end
     M.setGM(t.gm or {})
     M.nextDrop = t.drop; M.place(vec3(t.start[1], t.start[2], 0), t.yaw or 0, t.veh)
+    -- Optional vehicle Lua before settling, e.g. setting tire pressure.
+    if t.pre then getObjectByID(t.veh or vehId):queueLuaCommand(t.pre) end
     state, timer = 'settle', 0
     return
   end

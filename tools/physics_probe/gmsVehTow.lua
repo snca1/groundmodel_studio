@@ -3,7 +3,11 @@
 -- Holds the vehicle at a target speed with a PI-controlled force spread over its
 -- heaviest nodes (wheels free: neutral, no brakes). Logs pull force, speed, total
 -- wheel load and ride height to /temp/gms_probe/<name>.json.
--- samples: t, force, speed, wheelLoadSum, refZ, lateralSpeed
+-- drive = throttle: first gear and throttle; free acceleration, or with hold = true the
+-- speed is still held, so a negative pull force is the thrust the driven wheels make.
+-- samples: t, force, speed, wheelLoadSum, refZ, lateralSpeed, tireSurfaceSpeed,
+-- mean wheel contactDepth, driven-wheel surface speed, per wheel {name, surface speed,
+-- contactDepth (tire bottom below the terrain surface), downForce, tire psi}
 local M = {}
 local run
 
@@ -27,14 +31,24 @@ local function pushNodes(count, frontOnly)
   return chosen, mass
 end
 
--- Neutral and no brakes, or (locked) both brakes fully on so the tires slide.
-local function freeWheels(locked)
-  if controller.mainController and controller.mainController.shiftToGearIndex then
-    pcall(controller.mainController.shiftToGearIndex, 0)
+-- Neutral and no brakes, or (locked) both brakes fully on so the tires slide, or (drive)
+-- first gear with that much throttle and no tow force.
+local function freeWheels(locked, drive)
+  local mc = controller.mainController
+  local gearbox = powertrain.getDevicesByCategory and powertrain.getDevicesByCategory('gearbox')[1]
+  if drive and mc and mc.shiftUpOnDown and gearbox and gearbox.mode then
+    -- Automatic or CVT: step up from P/R/N until the gearbox is in drive (shiftToGearIndex
+    -- leaves a CVT in park).
+    for _ = 1, 8 do
+      if gearbox.mode == 'drive' then break end
+      pcall(mc.shiftUpOnDown); pcall(mc.shiftUpOnUp)
+    end
+  elseif mc and mc.shiftToGearIndex then
+    pcall(mc.shiftToGearIndex, drive and 1 or 0)
   end
   input.event('parkingbrake', locked and 1 or 0, 2)
   input.event('brake', locked and 1 or 0, 2)
-  input.event('throttle', 0, 2)
+  input.event('throttle', drive or 0, 2)
 end
 
 local function wheelLoad()
@@ -43,12 +57,43 @@ local function wheelLoad()
   return sum
 end
 
--- opts: name, dir {x,y}, vTarget, fMax, maxT, accelT, decim, kp, ki, pushCount
+-- Mean tire surface speed (m/s) of all wheels and of the fastest pair (the driven ones
+-- when they spin), to compare with ground speed; and mean contactDepth.
+local function wheelStats()
+  local sum, n, depth, list = 0, 0, 0, {}
+  for _, wd in pairs(wheels.wheels or {}) do
+    if wd.angularVelocity and wd.radius then
+      local s = math.abs(wd.angularVelocity * wd.radius)
+      sum = sum + s; n = n + 1; list[#list + 1] = s
+      depth = depth + (wd.contactDepth or 0)
+    end
+  end
+  table.sort(list, function(a, b) return a > b end)
+  local top = #list >= 2 and (list[1] + list[2]) / 2 or (list[1] or 0)
+  return n > 0 and sum / n or 0, n > 0 and depth / n or 0, top
+end
+
+-- Set every tire's pressure (psi above atmospheric, like the pressurePSI jbeam value).
+-- The harness runs it before the vehicle settles: {pre = "...gmsVehTow.setPressure(8)"}.
+function M.setPressure(psi)
+  for _, wd in pairs(wheels.wheels or {}) do
+    local group = wd.pressureGroup and v.data.pressureGroups[wd.pressureGroup]
+    if group then obj:setGroupPressure(group, psi * 6894.757 + 101325) end
+  end
+end
+
+local function tirePsi(wd)
+  local group = wd.pressureGroup and v.data.pressureGroups[wd.pressureGroup]
+  return group and (obj:getGroupPressure(group) - 101325) / 6894.757 or -1
+end
+
+-- opts: name, dir {x,y}, vTarget, fMax, maxT, accelT, decim, kp, ki, pushCount,
+-- locked (brakes on), drive (throttle 0..1, no tow force: logs free acceleration)
 function M.start(opts)
   local nodes, mass = pushNodes(opts.pushCount or 60, opts.pullFront)
   run = {o = opts, nodes = nodes, mass = mass, t = 0, k = 0, integ = 0, samples = {},
     dir = vec3(opts.dir and opts.dir[1] or 1, opts.dir and opts.dir[2] or 0, 0):normalized()}
-  freeWheels(opts.locked)
+  freeWheels(opts.locked, opts.drive)
   enablePhysicsStepHook()
 end
 
@@ -61,11 +106,11 @@ function M.onPhysicsStep(dt)
   local r = run
   if not r then return end
   r.t = r.t + dt; r.k = r.k + 1
-  if r.k % 400 == 1 then freeWheels(r.o.locked) end
+  if r.k % 400 == 1 then freeWheels(r.o.locked, r.o.drive) end
   local vel = obj:getVelocity()
   local speed = vel:dot(r.dir)
-  local err = r.o.vTarget - speed
-  local fMax = r.o.fMax or r.mass * 6
+  local err = (r.o.vTarget or 0) - speed
+  local fMax = (r.o.drive and not r.o.hold) and 0 or (r.o.fMax or r.mass * 6)
   -- Integrate only near the target speed and clamp it, so the heavy vehicle does not overshoot.
   if math.abs(err) < 1.5 then
     r.integ = math.max(math.min(r.integ + err * dt * r.mass * (r.o.ki or 20), fMax), -fMax)
@@ -76,7 +121,12 @@ function M.onPhysicsStep(dt)
   if r.k % (r.o.decim or 20) == 0 then
     local lateral = vel - r.dir * speed
     lateral.z = 0
-    r.samples[#r.samples + 1] = {r.t, f, speed, wheelLoad(), obj:getPosition().z, lateral:length()}
+    local surface, contactDepth, driven = wheelStats()
+    local perWheel = {}
+    for _, wd in pairs(wheels.wheels or {}) do
+      perWheel[#perWheel + 1] = {wd.name, (wd.angularVelocity or 0) * (wd.radius or 0), wd.contactDepth or 0, wd.downForce or 0, tirePsi(wd)}
+    end
+    r.samples[#r.samples + 1] = {r.t, f, speed, wheelLoad(), obj:getPosition().z, lateral:length(), surface, contactDepth, driven, perWheel}
   end
   if r.t > (r.o.maxT or 8) then finish('timeout') end
 end

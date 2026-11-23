@@ -6,14 +6,17 @@ This tooling measured the groundmodel friction and fluid behaviour recorded in [
 
 | File | Install to (BeamNG user folder) | Purpose |
 |---|---|---|
-| `gmsProbe.lua` | `lua/vehicle/extensions/gmsProbe.lua` | Vehicle Lua at physics rate. Modes: `tow` (PI speed hold, logs pull force), `ramp`, `coast`, `log`. Writes `/temp/gms_probe/<name>.json`. |
-| `gmsHarness.lua` | `lua/ge/extensions/gmsHarness.lua` | GE test queue. For each test it overrides the groundmodels under the test strip with `be:setGroundModel`, teleports the probe, starts the run and waits for the result file. `restore()` puts the saved originals back. |
+| `gmsProbe.lua` | `lua/vehicle/extensions/gmsProbe.lua` | Vehicle Lua at physics rate. Modes: `tow` (PI speed hold, logs pull force), `ramp`, `coast`, `log`. In `tow`, `dir2` + `vTarget2` hold a second speed (for example vertical) for diagonal motion. Writes `/temp/gms_probe/<name>.json`. |
+| `gmsHarness.lua` | `lua/ge/extensions/gmsHarness.lua` | GE test queue. For each test it overrides the groundmodels under the test strip with `be:setGroundModel`, teleports the probe, starts the run and waits for the result file. A test's `pre` runs vehicle Lua before it settles (for example tire pressure). `restore()` puts the saved originals back. |
 | `vehicles/gms_*` | `vehicles/gms_*` | Probe vehicles (see the doc for what each one tests). |
-| `gmsVehTow.lua` | `lua/vehicle/extensions/gmsVehTow.lua` | Tows a **real vehicle** at a held speed, in neutral with no brakes, or with `locked = true` (both brakes on). Logs pull force, speed, total wheel load and ride height. Use `pushCount = 100000` to spread the force over every node by mass, which gives no pitch or yaw torque. Run it through the harness with `ext = 'gmsVehTow'`. |
+| `gmsVehTow.lua` | `lua/vehicle/extensions/gmsVehTow.lua` | Tows a **real vehicle** at a held speed, in neutral with no brakes, or with `locked = true` (both brakes on). `drive = 1` puts it in first gear (or drive, for automatics and CVTs) at full throttle: free acceleration, or with `hold = true` the speed is still held and a negative pull is the thrust. `gmsVehTow.setPressure(psi)` sets every tire's pressure. Logs pull force, speed, total wheel load, ride height and per wheel tread speed, contact depth, load and pressure. Use `pushCount = 100000` to spread the force over every node by mass, which gives no pitch or yaw torque. Run it through the harness with `ext = 'gmsVehTow'`. |
 | `vehdump.lua` | `temp/gms_probe/vehdump.lua` | One-off vehicle dump: mass, wheel loads and tire settings. In vehicle Lua: `loadfile('/temp/gms_probe/vehdump.lua')('tag')`. |
 | `vehtow.py`, `vehcompare.py` | – | Summarise vehicle runs (steady-state window only), and compare candidate groundmodels against a hard-ground baseline. |
 | `make_probe.py`, `make_fin.py` | – | Regenerate probe JBeams. Set `PROBE_H` for box height. |
 | `tow.py`, `fit.py` | – | Summarise tow runs (`python tow.py "tow_A2_*"`) and fit the Stribeck curve. |
+| `vehdrive.py` | – | Summarise full-throttle drive runs: speed over time, acceleration and wheelspin. |
+| `wheelfluid.py`, `wheelcheck.py` | – | The wheel-in-fluid model in Python, and its check against every vehicle run ([fluid-traction-measurements.md](../../docs/fluid-traction-measurements.md)). |
+| `fluidruns.py` | – | Export the fluid-traction runs to `docs/fluid-traction-runs.csv`. |
 
 The scripts write to and read from `%LOCALAPPDATA%\BeamNG\BeamNG.drive\current`. Edit the paths at the top if your user folder is elsewhere.
 

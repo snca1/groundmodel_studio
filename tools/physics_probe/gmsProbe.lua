@@ -27,11 +27,14 @@ local function push(f)
   for _, c in ipairs(pushCids) do obj:applyForceVector(c, per) end
 end
 -- opts: name, mode ('coast'|'ramp'|'tow'|'log'), dir {x,y}, v0, fPush, rate, vTarget, holdT, maxT, decim
+-- tow only: dir2 {x,y,z} + vTarget2 hold a second speed along another axis (e.g. vertical,
+-- for oblique motion); its force is logged as sample columns 8 and 9 (force2, v2).
 function M.start(opts)
   setup(opts.pushAll)
   local d = vec3(opts.dir and opts.dir[1] or 1, opts.dir and opts.dir[2] or 0, opts.dir and opts.dir[3] or 0):normalized()
-  run = {o = opts, dir = d, t = 0, k = 0, phase = opts.mode == 'coast' and 'push' or opts.mode, samples = {}, mass = mass,
-    decim = opts.decim or 10, integ = 0, x0 = obj:getPosition()}
+  local d2 = opts.dir2 and vec3(opts.dir2[1], opts.dir2[2], opts.dir2[3] or 0):normalized()
+  run = {o = opts, dir = d, dir2 = d2, t = 0, k = 0, phase = opts.mode == 'coast' and 'push' or opts.mode, samples = {}, mass = mass,
+    decim = opts.decim or 10, integ = 0, integ2 = 0, x0 = obj:getPosition()}
   enablePhysicsStepHook()
 end
 local function finish(reason)
@@ -63,8 +66,17 @@ function M.onPhysicsStep(dt)
     f = math.max(math.min(f, r.o.fMax or 1e5), -(r.o.fMax or 1e5))
   end
   if f ~= 0 then push(r.dir * f) end
+  local f2, v2
+  if r.dir2 and r.phase == 'tow' then
+    v2 = vel:dot(r.dir2)
+    local err2 = (r.o.vTarget2 or 0) - v2
+    r.integ2 = r.integ2 + err2 * dt * r.mass * (r.o.ki or 400)
+    f2 = err2 * r.mass * (r.o.kp or 60) + r.integ2
+    f2 = math.max(math.min(f2, r.o.fMax or 1e5), -(r.o.fMax or 1e5))
+    push(r.dir2 * f2)
+  end
   if r.k % r.decim == 0 and r.phase ~= 'push' then
-    r.samples[#r.samples + 1] = {r.t, f, v, z, zmin, vside:length(), vz}
+    r.samples[#r.samples + 1] = {r.t, f, v, z, zmin, vside:length(), vz, f2, v2}
   end
   if r.phase == 'coast' and v < (r.o.vEnd or 0.05) and r.t - r.tc > 0.2 then finish('stopped') return end
   if r.t > (r.o.maxT or 30) then finish('timeout') return end

@@ -22,6 +22,8 @@ end
 -- Drawing stubs record what the graphs window draws.
 local drawnText, hover = {}, false
 im.ImDrawList_AddText1 = function(_, _, _, value) drawnText[#drawnText + 1] = value end
+im.TextUnformatted = function(value) drawnText[#drawnText + 1] = value end
+im.TextColored = function(_, value) drawnText[#drawnText + 1] = value end
 im.FloatPtr = function(value) return {[0] = value} end
 im.GetColorU322 = function() return 0 end
 im.GetColorU321 = function() return 0 end
@@ -297,6 +299,14 @@ check(behavior.dragStress(behavior.params({defaultDepth = 0}), 3) == 0, 'no flui
 local fluid = behavior.params({defaultDepth = 0.5, flowConsistencyIndex = 1000, flowBehaviorIndex = 1, dragAnisotropy = 0.5})
 check(math.abs(behavior.dragStress(fluid, 0.5) - 500) < 1e-9, 'drag stress is K * v^n')
 check(math.abs(behavior.dragStress(fluid, 0.5, 'up') - 250) < 1e-9, 'upward drag is reduced by drag anisotropy')
+check(math.abs(behavior.dragStress(fluid, 0.5, math.sqrt(0.5)) - 500 * (1 - 0.5 * math.sqrt(0.5))) < 1e-9,
+  'anisotropy scales with the upward share of the motion')
+-- Measured on plate probes (docs/fluid-traction-measurements.md): drag acts against the
+-- full velocity, also for a surface sliding along its own plane.
+local slideX, slideZ = behavior.surfaceForce(fluid, 1, 0, 0.3)
+check(math.abs(slideX + 300) < 1e-9 and slideZ == 0, 'a plate sliding along itself gets K * v^n * area of drag (measured 301 N)')
+local upX, upZ = behavior.surfaceForce(behavior.params({defaultDepth = 1.5, flowConsistencyIndex = 1000, flowBehaviorIndex = 1, dragAnisotropy = 1}), 0.3, 0.3, 1)
+check(math.abs(upX + 87.9) < 0.5 and math.abs(upZ + 87.9) < 0.5, '45 degrees up with anisotropy 1: both force parts drop to 29% (measured 87 N)')
 check(behavior.dragStress(behavior.params({defaultDepth = 0.5, flowBehaviorIndex = 1.5}), 4) > behavior.dragStress(behavior.params({defaultDepth = 0.5, flowBehaviorIndex = 0.5}), 4),
   'higher flow behavior index gives more drag at speed')
 local floatDepth, grounded = behavior.floatDepth(behavior.params({defaultDepth = 0.5, fluidDensity = 1000}), 80)
@@ -313,8 +323,30 @@ check(still.onGround and math.abs(still.sink - 0.1) < 1e-9 and still.buoyancy > 
 local evenWheel = behavior.wheel(behavior.params({defaultDepth = 0.1, fluidDensity = 25000, flowConsistencyIndex = 6700, dragAnisotropy = 0}), {speed = 15, load = 400})
 check(math.abs(evenWheel.lift) < 1e-6, 'no anisotropy: front and rear drag cancel vertically')
 local float = behavior.wheel(behavior.params({defaultDepth = 1, fluidDensity = 25000}), {speed = 5, load = 200})
-check(float.floating and float.support == 0 and float.grip == 0 and float.sink < 1, 'a light wheel in deep dense fluid floats with no grip')
-check(behavior.wheel(sand, {speed = 15, load = 400, slip = 0.5}).slipSpeed == 7.5, 'slip setting is a share of the speed')
+check(float.floating and float.support == 0 and float.grip == 0 and float.sink < 1, 'a light wheel in deep dense fluid floats with no ground grip')
+local spun = behavior.wheel(sand, {speed = 15, load = 400, spin = 7.5})
+check(spun.slipSpeed == 7.5 and spun.surfaceSpeed == 22.5, 'wheelspin is the tread speed over the ground speed')
+-- Measured: UTV floating at depth 0.3, ground friction 0, held still at full throttle,
+-- rear tires spinning at 19.1 m/s: 4031 N of thrust from the fluid alone.
+local deepSand = behavior.params({defaultDepth = 0.3, fluidDensity = 25000, flowConsistencyIndex = 6700, flowBehaviorIndex = 0.25, dragAnisotropy = 0.5})
+local stall = 0
+for _, load in ipairs({2423, 2804}) do
+  local rear = behavior.wheel(deepSand, {speed = 0, spin = 19.1, load = load / 9.81, radius = 0.405, width = 0.195, rim = 0.205})
+  check(rear.floating and rear.grip == 0 and rear.thrust > 0, 'a floating spinning tire has no ground grip but pushes on the fluid')
+  stall = stall + rear.fluidForce
+end
+check(stall > 4031 * 0.85 and stall < 4031 * 1.15, 'spinning floating tires push like the measured UTV: ' .. stall)
+local flotation = behavior.parseTireSize('35x12.50R15')
+check(math.abs(flotation.diameter - 0.889) < 1e-9 and math.abs(flotation.width - 0.3175) < 1e-9 and math.abs(flotation.rim - 0.381) < 1e-9,
+  'flotation tire sizes are diameter x width R rim, in inches')
+local metric = behavior.parseTireSize('LT285/70R17')
+check(math.abs(metric.width - 0.285) < 1e-9 and math.abs(metric.diameter - (17 * 0.0254 + 2 * 0.285 * 0.7)) < 1e-9,
+  'metric tire sizes are width mm / sidewall % R rim inches')
+check(behavior.parseTireSize('27x9-14') and behavior.parseTireSize('225/45ZR18') and not behavior.parseTireSize('banana')
+  and not behavior.parseTireSize('15x12.5R17'), 'other common spellings parse; nonsense and rims bigger than the tire do not')
+local curve = behavior.spinCurve(deepSand, {speed = 3, load = 265, radius = 0.405, width = 0.195, rim = 0.205}, 30, 12)
+check(curve.best.push > 0 and curve.best.push >= curve.points[0].push and curve.points[0].push < 0,
+  'rolling a floating wheel only drags; wheelspin pushes it forward')
 check(behavior.params({hydrodnamicFriction = 0.2}).hydrodynamicFriction == 0.2, 'graphs use the legacy friction spelling like the engine')
 check(behavior.summary(behavior.params({defaultDepth = 0})).fluidActive == false, 'zero depth reports no fluid layer')
 
@@ -328,6 +360,20 @@ check(sawAxis, 'graphs window draws the friction chart for the selection, in met
 local sawWheel = false
 for _, value in ipairs(drawnText) do if value == 'Speed (km/h)' then sawWheel = true end end
 check(sawWheel, 'graphs window draws the wheel-at-speed charts')
+local sawSpin = false
+for _, value in ipairs(drawnText) do if value == 'Wheelspin (km/h)' then sawSpin = true end end
+check(sawSpin, 'graphs window draws the push-by-wheelspin chart')
+local function drewPrefix(prefix)
+  for _, value in ipairs(drawnText) do if tostring(value):sub(1, #prefix) == prefix then return true end end
+  return false
+end
+drawnText = {}
+frame(nil, {['Tire size'] = '35x12.50R15'})
+check(drewPrefix('88.9 cm tall, 31.'), 'tire size box sets the wheel from a flotation size')
+drawnText = {}
+frame(nil, {['Tire size'] = 'banana'})
+check(drewPrefix('Use a size like') and drewPrefix('88.9 cm tall') == false, 'a bad tire size is reported and the last size is kept')
+frame(nil, {['Tire size'] = '35x12.50R15'})
 
 -- Display units follow the game's unit settings.
 local units = require('ge/extensions/groundmodelStudio/units')

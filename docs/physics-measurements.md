@@ -16,10 +16,10 @@ Measured in BeamNG.drive 0.40.4 on 2026-11-22, so the Behavior graphs can use re
 | `hydrodynamicFriction` | Adds exactly **h × slip speed (m/s)** to μ, linear from 0 to at least 28 m/s | Same | Correct |
 | `strength` | Multiplies **everything**, including the hydrodynamic term | Same | Correct |
 | `defaultDepth` | Hard ground sits **at terrain height − depth**. Bare nodes sink straight to it and feel no fluid at all. **With 0, every fluid parameter has no effect.** | Depth of a fluid layer over the ground | Correct, plus the hard-ground offset |
-| `flowConsistencyIndex` (K) | Drag stress on **triangles** = **K × v_n^n** Pa (v_n = speed along the surface normal) | yield + K·v^n | Correct for the K term |
+| `flowConsistencyIndex` (K) | Drag stress on **triangles** = **K × |u|^n** Pa against the surface's full velocity u, in any direction: along its normal, sliding in its own plane or at an angle ([fluid-traction-measurements.md](fluid-traction-measurements.md)) | yield + K·v^n | Correct for the K term |
 | `flowBehaviorIndex` (n) | The exponent on speed in K·v^n. Confirmed for n = 0.5, 1 and 2 | Same | Correct |
 | `fluidDensity` | **Buoyancy only**: hydrostatic pressure ρ·g·depth on submerged triangles. A closed shell floats at displaced volume = mass / ρ. **No ½ρv² drag at all.** | ½·ρ·v² inertial drag | **Wrong**: replace with buoyancy |
-| `dragAnisotropy` (a) | Drag on surfaces moving **upward** is × (1 − a). Downward drag is unchanged. No effect at rest. | Vague "lift or sink" | Now quantified |
+| `dragAnisotropy` (a) | Drag is × (1 − a · upward share of the motion): straight up × (1 − a), 45° up × (1 − 0.71 a). Downward and horizontal motion (in any direction) are unchanged. No effect at rest. | Vague "lift or sink" | Now quantified |
 | `shearStrength` | **No measurable effect** in any test: horizontal or vertical motion, static support, alone or with K | Constant yield stress floor | **Not supported** by measurements (see open questions) |
 
 Fitted friction model, per contact node on flat ground (μ = friction force / normal force):
@@ -37,8 +37,9 @@ v_eff  ≈ 1.05 × stribeckVelocity × node stribeckVelMult
 Fitted fluid model, per m² of submerged triangle surface (in deep fluid, `defaultDepth` > 0):
 
 ```text
-drag stress  = K · |v_n|^n                  surface moving down or sideways
-             = (1 − dragAnisotropy) · K · |v_n|^n   surface moving up
+drag stress  = K · |u|^n · (1 − dragAnisotropy · max(0, u_up / |u|))
+               against the surface's full velocity u through the fluid, in any
+               direction (fluid-traction-measurements.md)
 buoyancy     = fluidDensity · 9.81 · depth below the fluid top   (hydrostatic pressure)
 shearStrength: no effect detected
 ```
@@ -362,14 +363,16 @@ On a single horizontal plate (no volume), ρ 1000 at 0.35 m depth pushed upward 
 
 1. **Friction chart.** Keep the shape. Use v_eff = 1.05 × stribeckVelocity × tire `stribeckVelMult` and δ = tire `stribeckExponent` + 0.17. Offer a contact selector, for example "Typical tire (1.5, ×1.2)" as the default and "Bare node (JBeam default 1.75, ×1)". Keep the hydrodynamic and strength terms as they are.
 2. **Transition marker.** The 90% point is v_eff × ln(10)^(1/δ). With typical tire settings (×1.2, δ 1.67) that is about 2.1 × stribeckVelocity. The old graph put it at 1.6 ×.
-3. **Soft-ground chart.** Plot drag stress = K·vⁿ, downward and sideways, plus an upward curve × (1 − anisotropy). **Remove** the ½ρv² "inertial" curve and the shear-strength floor.
+3. **Soft-ground chart.** Plot drag stress = K·vⁿ, downward, sideways and sliding, plus upward curves × (1 − anisotropy · upward share). **Remove** the ½ρv² "inertial" curve and the shear-strength floor.
 4. **Density.** Show it as buoyancy: hydrostatic pressure at the depth (ρ·g·depth), or how far a body of given mass per m² sinks before floating (mass / ρ).
 5. **Depth diagram.** The hard ground is at terrain − `defaultDepth`. Tires without enough buoyant surface go all the way down to it.
 6. **Shear strength.** Tooltip and graph should say no effect was measurable in these tests, instead of claiming a yield floor.
 
-## Wheel at speed (derived, not measured on a real wheel)
+## Wheel at speed
 
-The **Wheel at speed** tab combines the measured rules for a single tire rolling without slip:
+> **Superseded.** The tab now uses the full-velocity drag rule, sidewalls, wheelspin and fluid thrust, checked on the UTV in [fluid-traction-measurements.md](fluid-traction-measurements.md#wheel-model). The model below (normal speed only, tread only) and its checks are kept for the record.
+
+The first version of the **Wheel at speed** tab combined the measured rules for a single tire rolling without slip:
 
 - **Tread:** a cylinder of radius r and width w. The part below the terrain surface is submerged.
 - **Speed into the fluid:** a tread element at angle θ from the bottom moves along its normal at v·sin θ. The front (θ > 0) moves down into the fluid and gets the full K·|v_n|ⁿ. The rear moves up out of it and gets × (1 − anisotropy).
@@ -403,9 +406,9 @@ This is a prediction. Real tires deform, have sidewall and tread triangles at va
 
 - Does `shearStrength` act on tire nodes specifically? Tires have `softnessCoef` and `treadCoef`, which these probes didn't exercise. It could also matter under conditions not tested here, such as large contact pressure, partial submersion or static meshes.
 - Does the triangle `dragCoef` scale fluid drag? All probes used the default of 100.
-- How do partial submersion, and drag on surfaces at an angle to the motion, work in detail? Is it per node normal or per triangle?
 - `roughnessCoefficient` was not tested.
 - Tire load sensitivity (`noLoadCoef`, `fullLoadCoef`, `loadSensitivitySlope`) scales grip and was disabled on the probes.
 - Is the stable +0.17 exponent offset and ×1.05 speed scale an engine constant, or an effect of the rigid probe? A test with a real vehicle's tire would settle it.
 - ~~Do the wheel-at-speed predictions match a real vehicle?~~ Checked: see the table above and [groundmodel-design-guide.md](groundmodel-design-guide.md).
+- ~~How do partial submersion and drag on surfaces at an angle work?~~ Angle: drag acts on the full velocity ([fluid-traction-measurements.md](fluid-traction-measurements.md)). Partial submersion is still open: tire sidewalls count at only about 35%.
 - **Mixed material on the probe strips.** Probe runs on strip 1 above about 10 m/s, and on strip 2 above about 5 m/s, crossed small patches of `GLAMIS_SAND` that weren't overridden (only `GLAMIS_WASH_SAND` and `DIRT_GRASS` were). The friction fits use ≤ 10 m/s and are not affected. High-speed probe points (14–28 m/s) and the floating-box runs `tow_Q*` at 7–10 m/s may include it. The vehicle tests override both sands.
