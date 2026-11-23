@@ -297,11 +297,30 @@ frame({'Behavior graphs', 'ROAD_GRIP *'}, {['Used in level only'] = false})
 frame()
 check(shown == 'groundmodelStudioGraphs', 'toolbar opens the behavior graphs window')
 local sawAxis = false
-for _, value in ipairs(drawnText) do if value == 'Slip speed (m/s)' then sawAxis = true end end
-check(sawAxis, 'graphs window draws the friction chart for the selection')
+for _, value in ipairs(drawnText) do if value == 'Slip speed (km/h)' then sawAxis = true end end
+check(sawAxis, 'graphs window draws the friction chart for the selection, in metric display units by default')
 local sawWheel = false
 for _, value in ipairs(drawnText) do if value == 'Speed (km/h)' then sawWheel = true end end
 check(sawWheel, 'graphs window draws the wheel-at-speed charts')
+
+-- Display units follow the game's unit settings.
+local units = require('ge/extensions/groundmodelStudio/units')
+check(units.label('speed') == 'km/h' and math.abs(units.value('speed', 10) - 36) < 1e-9, 'metric speed is km/h')
+check(units.label('force') == 'N' and units.label('shortLength') == 'cm' and units.label('mass') == 'kg', 'metric defaults')
+units.override = {uiUnitLength = 'imperial', uiUnitWeight = 'lb', uiUnitPower = 'hp', uiUnitPressure = 'psi'}
+check(units.label('speed') == 'mph' and math.abs(units.value('speed', 10) - 22.369) < 1e-3, 'imperial speed is mph')
+check(math.abs(units.value('shortLength', 0.0254) - 1) < 1e-6 and units.label('shortLength') == 'in', 'imperial short lengths are inches')
+check(math.abs(units.value('mass', 1) - 2.20462) < 1e-4 and math.abs(units.value('force', 4.44822) - 1) < 1e-4, 'pounds and pound-force')
+check(math.abs(units.value('power', 745.699872) - 1) < 1e-9 and math.abs(units.value('pressure', 6894.75729) - 1) < 1e-9, 'hp and psi')
+check(math.abs(units.toSI('speed', units.value('speed', 13.7)) - 13.7) < 1e-9, 'display conversion round-trips')
+drawnText = {}
+frame()
+local function drewUnit(value) for _, item in ipairs(drawnText) do if item == value then return true end end return false end
+check(drewUnit('Slip speed (mph)') and drewUnit('Speed (mph)') and drewUnit('Force on the wheel (lbf)'), 'graphs redraw in imperial units')
+check(displayed['Stribeck velocity (m/s)'] ~= nil, 'parameter inputs stay in engine units')
+units.override = {uiUnitPower = 'bhp', uiUnitPressure = 'bar'}
+check(units.label('power') == 'bhp' and units.label('pressure') == 'bar' and units.label('speed') == 'km/h', 'each unit setting is independent')
+units.override = nil
 hover = true
 local ok, err = pcall(frame)
 hover = false

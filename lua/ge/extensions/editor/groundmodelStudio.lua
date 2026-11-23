@@ -6,6 +6,7 @@ local model = require('ge/extensions/groundmodelStudio/model')
 local storage = require('ge/extensions/groundmodelStudio/storage')
 local usage = require('ge/extensions/groundmodelStudio/usage')
 local graphs = require('ge/extensions/groundmodelStudio/graphs')
+local units = require('ge/extensions/groundmodelStudio/units')
 local windowName = 'groundmodelStudio'
 local builtInDialogName = 'Save built-in groundmodel as custom'
 local graphsWindowName = 'groundmodelStudioGraphs'
@@ -294,6 +295,11 @@ local function drawFields(data, readOnly)
         end
       end
       tooltip(model.fieldTooltip(field))
+      -- Files store engine units; show the value in the game's display units too.
+      if field.unit and field.kind == 'number' and units.differsFromEngine(field.unit) and type(data[field.key]) == 'number' then
+        im.SameLine()
+        im.TextColored(im.ImVec4(0.6, 0.6, 0.6, 1), string.format('= %.3g %s', units.value(field.unit, data[field.key]), units.label(field.unit)))
+      end
       im.PopID()
     end
   end

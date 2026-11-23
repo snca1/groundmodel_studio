@@ -4,7 +4,9 @@ local M = {}
 local im = ui_imgui
 local behavior = require('ge/extensions/groundmodelStudio/behavior')
 local model = require('ge/extensions/groundmodelStudio/model')
+local units = require('ge/extensions/groundmodelStudio/units')
 
+-- Slider values are kept in SI (m/s, kg, m, kg/m2) and shown in the game's display units.
 local compareLabel = '(ASPHALT)'
 local frictionRange = im.FloatPtr(20)
 local fluidRange = im.FloatPtr(5)
@@ -28,6 +30,27 @@ local function fmt(v)
   if a >= 100 then return string.format('%.0f', v) end
   if a >= 10 then return string.format('%.1f', v) end
   return string.format('%.3g', v)
+end
+
+-- A value converted from SI to the game's display unit, with its unit label.
+local function u(kind, si) return fmt(units.value(kind, si)) .. ' ' .. units.label(kind) end
+
+-- Slider over an SI value, shown and dragged in the game's display unit.
+local unitTemp = im.FloatPtr(0)
+local function unitSlider(label, ptr, minSI, maxSI, kind, decimals)
+  local factor = units.factor(kind)
+  unitTemp[0] = ptr[0] * factor
+  local changed = im.SliderFloat(label, unitTemp, minSI * factor, maxSI * factor,
+    '%.' .. (decimals or 0) .. 'f ' .. units.label(kind))
+  if changed then ptr[0] = unitTemp[0] / factor end
+  return changed
+end
+
+-- Wrap an SI function for a chart whose axes are in display units.
+local function inUnits(xKind, yKind, fn)
+  local xf = xKind and units.factor(xKind) or 1
+  local yf = yKind and units.factor(yKind) or 1
+  return function(x) return fn(x / xf) * yf end
 end
 
 local colors
@@ -164,7 +187,7 @@ local function depthDiagram(id, p, cp, cmpName, load)
   if depth > 0 then
     local top = groundY - depth * scale
     im.ImDrawList_AddRectFilled(dl, vec(left, top), vec(right, groundY), colors.fluid)
-    im.ImDrawList_AddText1(dl, vec(left + 6, top - 16), colors.text, 'Terrain surface (fluid top), ' .. fmt(depth) .. ' m deep')
+    im.ImDrawList_AddText1(dl, vec(left + 6, top - 16), colors.text, 'Terrain surface (fluid top), ' .. u('shortLength', depth) .. ' deep')
     local sink, grounded = behavior.floatDepth(p, load or 0)
     if not grounded then
       local y = top + sink * scale
@@ -175,7 +198,8 @@ local function depthDiagram(id, p, cp, cmpName, load)
   if cp then
     local y = groundY - cmpDepth * scale
     for x = left, right - 8, 14 do im.ImDrawList_AddLine(dl, vec(x, y), vec(x + 7, y), colors.compare, 2) end
-    im.ImDrawList_AddText1(dl, vec(right - 8 - im.CalcTextSize(cmpName .. ': ' .. fmt(cmpDepth) .. ' m').x, y - 16), colors.compare, cmpName .. ': ' .. fmt(cmpDepth) .. ' m')
+    local label = cmpName .. ': ' .. u('shortLength', cmpDepth)
+    im.ImDrawList_AddText1(dl, vec(right - 8 - im.CalcTextSize(label).x, y - 16), colors.compare, label)
   end
   local cx, cy, r = origin.x + width * 0.5, groundY - tireRadius * scale, tireRadius * scale
   im.ImDrawList_AddCircle(dl, vec(cx, cy), r, colors.tire, 48, 3)
@@ -225,13 +249,13 @@ local function frictionTab(name, p, cp, cmpName)
   local contact = contactCombo(260)
   im.SameLine()
   im.SetNextItemWidth(180)
-  im.SliderFloat('Max slip speed (m/s)', frictionRange, 2, 60, '%.0f')
-  local series = {{label = name, color = colors.current, thick = 2.5, fn = function(v) return behavior.friction(p, v, contact) end}}
-  if cp then series[#series + 1] = {label = cmpName, color = colors.compare, fn = function(v) return behavior.friction(cp, v, contact) end} end
+  unitSlider('Max slip speed', frictionRange, 2, 60, 'speed')
+  local series = {{label = name, color = colors.current, thick = 2.5, fn = inUnits('speed', nil, function(v) return behavior.friction(p, v, contact) end)}}
+  if cp then series[#series + 1] = {label = cmpName, color = colors.compare, fn = inUnits('speed', nil, function(v) return behavior.friction(cp, v, contact) end)} end
   chart('##frictionChart', 260, {
-    xMax = frictionRange[0], xName = 'Slip speed', xUnit = 'm/s', yName = 'Friction coefficient (x strength)', series = series,
-    vmarkers = {{at = behavior.effectiveStribeckVelocity(p, contact), label = 'Stribeck v (effective)'},
-      {at = behavior.transitionSpeed(p, contact), label = '90% sliding', row = 1}},
+    xMax = units.value('speed', frictionRange[0]), xName = 'Slip speed', xUnit = units.label('speed'), yName = 'Friction coefficient (x strength)', series = series,
+    vmarkers = {{at = units.value('speed', behavior.effectiveStribeckVelocity(p, contact)), label = 'Stribeck v (effective)'},
+      {at = units.value('speed', behavior.transitionSpeed(p, contact)), label = '90% sliding', row = 1}},
     hmarkers = {{at = p.strength * p.staticFrictionCoefficient, label = 'static'}, {at = p.strength * p.slidingFrictionCoefficient, label = 'sliding'}}
   })
   wrapped(string.format('Grip at each slip speed: starts at static friction, falls toward sliding friction, and rises again with hydrodynamic friction. '
@@ -255,19 +279,19 @@ local function frictionTab(name, p, cp, cmpName)
     im.TableSetupColumn(name)
     if cs then im.TableSetupColumn(cmpName) end
     im.TableHeadersRow()
-    local function row(label, key, suffix, percent)
+    local function row(label, key, format)
       im.TableNextRow()
       im.TableNextColumn(); text(label)
-      local function value(summary) return percent and string.format('%.0f%%', summary[key] * 100) or (fmt(summary[key]) .. (suffix or '')) end
+      local function value(summary) return format and format(summary[key]) or fmt(summary[key]) end
       im.TableNextColumn(); text(value(s))
       if cs then im.TableNextColumn(); text(value(cs)) end
     end
     row('Peak grip (standing / no slip)', 'peakGrip')
     row('Sliding grip', 'slidingGrip')
-    row('Grip lost when breaking loose', 'gripDrop', nil, true)
-    row('90% of the way to sliding at', 'transitionSpeed', ' m/s')
-    row('Grip at 10 m/s slip', 'grip10')
-    row('Grip at 30 m/s slip', 'grip30')
+    row('Grip lost when breaking loose', 'gripDrop', function(v) return string.format('%.0f%%', v * 100) end)
+    row('90% of the way to sliding at', 'transitionSpeed', function(v) return u('speed', v) end)
+    row('Grip at ' .. u('speed', 10) .. ' slip', 'grip10')
+    row('Grip at ' .. u('speed', 30) .. ' slip', 'grip30')
     im.EndTable()
   end
 end
@@ -279,27 +303,28 @@ local function softGroundTab(name, p, cp, cmpName)
   end
   wrapped(behavior.flowType(p))
   im.SetNextItemWidth(220)
-  im.SliderFloat('Max speed (m/s)', fluidRange, 0.5, 30, '%.1f')
+  unitSlider('Max speed', fluidRange, 0.5, 30, 'speed', 1)
   local series = {
-    {label = name .. ' down / sideways (K * v^n)', color = colors.current, thick = 2.5, fn = function(v) return behavior.dragStress(p, v) end},
-    {label = name .. ' moving up (x ' .. fmt(behavior.upwardDragFactor(p)) .. ')', color = colors.upward, fn = function(v) return behavior.dragStress(p, v, 'up') end}
+    {label = name .. ' down / sideways (K * v^n)', color = colors.current, thick = 2.5, fn = inUnits('speed', 'pressure', function(v) return behavior.dragStress(p, v) end)},
+    {label = name .. ' moving up (x ' .. fmt(behavior.upwardDragFactor(p)) .. ')', color = colors.upward, fn = inUnits('speed', 'pressure', function(v) return behavior.dragStress(p, v, 'up') end)}
   }
-  if cp then series[#series + 1] = {label = cmpName .. ' down / sideways', color = colors.compare, fn = function(v) return behavior.dragStress(cp, v) end} end
+  if cp then series[#series + 1] = {label = cmpName .. ' down / sideways', color = colors.compare, fn = inUnits('speed', 'pressure', function(v) return behavior.dragStress(cp, v) end)} end
   chart('##fluidChart', 240, {
-    xMax = fluidRange[0], xName = 'Surface speed through fluid', xUnit = 'm/s', yName = 'Drag stress (Pa = N per m2 of surface)', series = series
+    xMax = units.value('speed', fluidRange[0]), xName = 'Surface speed through fluid', xUnit = units.label('speed'),
+    yName = 'Drag stress on the surface (' .. units.label('pressure') .. ')', series = series
   })
-  wrapped('Drag on each m2 of vehicle surface (triangles) pushing through the fluid. Flow consistency scales it and flow behavior bends it. '
+  wrapped('Drag pressure on vehicle surface (triangles) pushing through the fluid. Flow consistency scales it and flow behavior bends it. '
     .. 'Drag anisotropy reduces it only for surfaces moving up. Bare nodes feel no fluid, and fluid density adds no speed drag.')
   im.Spacing(); im.Separator(); text('Fluid layer depth and buoyancy')
   im.SetNextItemWidth(220)
-  im.SliderFloat('Floating body load (kg per m2)', floatLoad, 10, 1000, '%.0f')
+  unitSlider('Floating body load', floatLoad, 10, 1000, 'arealLoad')
   depthDiagram('##depthDiagram', p, cp, cmpName, floatLoad[0])
   if s.fluidActive then
     local sink, grounded = behavior.floatDepth(p, floatLoad[0])
-    wrapped(string.format('The hard ground is %s m below the terrain surface; tires and parts without enough buoyant surface sink to it. '
-      .. 'Fluid density gives buoyancy: pressure grows to %s Pa at the bottom. A closed body with %s kg per m2 of flat underside %s.',
-      fmt(p.defaultDepth), fmt(s.hydrostatic), fmt(floatLoad[0]),
-      grounded and 'sinks to the hard ground' or ('floats ' .. fmt(sink * 100) .. ' cm deep')))
+    wrapped(string.format('The hard ground is %s below the terrain surface; tires and parts without enough buoyant surface sink to it. '
+      .. 'Fluid density gives buoyancy: pressure grows to %s at the bottom. A closed body with %s of flat underside %s.',
+      u('shortLength', p.defaultDepth), u('pressure', s.hydrostatic), u('arealLoad', floatLoad[0]),
+      grounded and 'sinks to the hard ground' or ('floats ' .. u('shortLength', sink) .. ' deep')))
   end
   im.Spacing(); im.Separator(); text('Drag anisotropy')
   im.ProgressBar(math.min(math.max(p.dragAnisotropy, 0), 1), vec(-1, 0), fmt(p.dragAnisotropy))
@@ -310,7 +335,7 @@ local function softGroundTab(name, p, cp, cmpName)
 end
 
 -- Wheel at speed: one tire rolling straight ahead through the selected groundmodel.
-local wheelSpeed = im.FloatPtr(50) -- km/h
+local wheelSpeed = im.FloatPtr(50 / 3.6) -- m/s
 local wheelLoad = im.FloatPtr(400) -- kg on this wheel
 local wheelDiameter = im.FloatPtr(0.7)
 local wheelWidth = im.FloatPtr(0.22)
@@ -323,26 +348,27 @@ local function wheelOpts(speed)
 end
 
 -- Wheel results at evenly spaced speeds for the charts, recomputed only when inputs change.
-local function wheelSeries(key, p, maxKmh)
-  local parts = {maxKmh, wheelLoad[0], wheelDiameter[0], wheelWidth[0], wheelSlip[0], contactKey}
+local function wheelSeries(key, p, maxSpeed)
+  local parts = {maxSpeed, wheelLoad[0], wheelDiameter[0], wheelWidth[0], wheelSlip[0], contactKey}
   for _, field in ipairs(model.fields) do
     if field.kind == 'number' then parts[#parts + 1] = p[field.key] end
   end
   local signature = table.concat(parts, '|')
   local cached = wheelCache[key]
   if cached and cached.signature == signature then return cached end
-  cached = {signature = signature, maxKmh = maxKmh, n = 60, points = {}}
-  for i = 0, cached.n do cached.points[i] = behavior.wheel(p, wheelOpts(maxKmh * i / cached.n / 3.6)) end
+  cached = {signature = signature, maxSpeed = maxSpeed, n = 60, points = {}}
+  for i = 0, cached.n do cached.points[i] = behavior.wheel(p, wheelOpts(maxSpeed * i / cached.n)) end
   wheelCache[key] = cached
   return cached
 end
 
-local function sampled(series, field, kmh, scale)
-  local x = math.min(math.max(kmh / series.maxKmh, 0), 1) * series.n
+-- Interpolated SI value of a wheel result field at an SI speed (m/s).
+local function sampled(series, field, speed)
+  local x = math.min(math.max(speed / series.maxSpeed, 0), 1) * series.n
   local i = math.floor(x)
   local j = math.min(i + 1, series.n)
   local a, b = series.points[i][field], series.points[j][field]
-  return (a + (b - a) * (x - i)) * (scale or 1)
+  return a + (b - a) * (x - i)
 end
 
 local function arrow(dl, x1, y1, x2, y2, color)
@@ -410,43 +436,45 @@ local function wheelDiagram(id, p, w)
   local k = w.weight > 0 and 70 / w.weight or 0
   local function len(force) return math.min(math.abs(force) * k, 120) end
   arrow(dl, cx, cy, cx, cy + len(w.weight), colors.dim)
-  im.ImDrawList_AddText1(dl, vec(cx + 6, cy + len(w.weight) - 14), colors.dim, 'weight ' .. fmt(w.weight) .. ' N')
+  im.ImDrawList_AddText1(dl, vec(cx + 6, cy + len(w.weight) - 14), colors.dim, 'weight ' .. u('force', w.weight))
   local fluidUp = w.buoyancy + w.lift
   if fluidUp > 1 then
     arrow(dl, cx - 8, cy, cx - 8, cy - len(fluidUp), colors.compare)
-    im.ImDrawList_AddText1(dl, vec(cx - 8 - im.CalcTextSize('fluid carries ' .. fmt(fluidUp) .. ' N').x - 6, cy - len(fluidUp)),
-      colors.compare, 'fluid carries ' .. fmt(fluidUp) .. ' N')
+    local label = 'fluid carries ' .. u('force', fluidUp)
+    im.ImDrawList_AddText1(dl, vec(cx - 8 - im.CalcTextSize(label).x - 6, cy - len(fluidUp)), colors.compare, label)
   end
   if w.drag > 1 then
     local x = cx - rs - 6
     arrow(dl, x, cy - 10, x - len(w.drag), cy - 10, colors.current)
-    im.ImDrawList_AddText1(dl, vec(x - len(w.drag) - im.CalcTextSize('drag ' .. fmt(w.drag) .. ' N').x - 4, cy - 18),
-      colors.current, 'drag ' .. fmt(w.drag) .. ' N')
+    local label = 'drag ' .. u('force', w.drag)
+    im.ImDrawList_AddText1(dl, vec(x - len(w.drag) - im.CalcTextSize(label).x - 4, cy - 18), colors.current, label)
   end
   if w.support > 1 then
     local x = cx + rs + 24
     arrow(dl, x, groundY, x, groundY - len(w.support), colors.grip)
-    im.ImDrawList_AddText1(dl, vec(x + 6, groundY - len(w.support)), colors.grip, 'ground pushes up ' .. fmt(w.support) .. ' N')
+    im.ImDrawList_AddText1(dl, vec(x + 6, groundY - len(w.support)), colors.grip, 'ground pushes up ' .. u('force', w.support))
   end
-  local travel = string.format('travel %.0f km/h', w.speed * 3.6)
+  local travel = string.format('travel %.0f %s', units.value('speed', w.speed), units.label('speed'))
   local tx = right - im.CalcTextSize(travel).x - 34
   im.ImDrawList_AddText1(dl, vec(tx, origin.y + 4), colors.text, travel)
   arrow(dl, right - 30, origin.y + 11, right - 4, origin.y + 11, colors.text)
 end
 
 local function signed(v) return (v >= 0 and '+' or '') .. fmt(v) end
+-- Force in display units, with the change from standing still when it differs.
+local function forceWithChange(value, base)
+  local out = u('force', value)
+  if base and math.abs(value - base) > 0.5 then out = out .. '  (' .. signed(units.value('force', value - base)) .. ')' end
+  return out
+end
 
 -- Everything that speed changes, for this model and the comparison.
 local function wheelTable(w, w0, cw, cmpName)
   local function sinkText(x)
     if x.depth <= 0 then return 'on the surface (no fluid layer)' end
-    return fmt(x.sink * 100) .. ' cm deep, ' .. (x.floating and 'floating' or 'on hard ground')
+    return u('shortLength', x.sink) .. ' deep, ' .. (x.floating and 'floating' or 'on hard ground')
   end
-  local function newtons(field) return function(x, base)
-    local value = fmt(x[field]) .. ' N'
-    if base and math.abs(x[field] - base[field]) > 0.5 then value = value .. '  (' .. signed(x[field] - base[field]) .. ')' end
-    return value
-  end end
+  local function newtons(field) return function(x, base) return forceWithChange(x[field], base and base[field]) end end
   local rows = {
     {'How deep the wheel sits', sinkText,
       'Tire bottom below the terrain surface. The hard ground is at the fluid depth; a wheel that floats has no grip.'},
@@ -454,18 +482,18 @@ local function wheelTable(w, w0, cw, cmpName)
       'Resistance from pushing the tire through the fluid. Slows the vehicle like extra rolling resistance.'},
     {'Drag compared with wheel weight', function(x) return string.format('%.1f%%', x.dragShare * 100) end,
       'Push needed to keep rolling, as a share of the weight on this wheel.'},
-    {'Power to keep this wheel moving', function(x) return string.format('%.1f kW (%.1f hp)', x.dragPower / 1000, x.dragPower / 745.7) end,
+    {'Power to keep this wheel moving', function(x) return u('power', x.dragPower) end,
       'Engine power used only to overcome this drag at this speed.'},
     {'Lift from the fluid', newtons('lift'),
       'Upward push because the tire front meets more drag than the rear (drag anisotropy). Raises the wheel as speed grows.'},
     {'Buoyancy', newtons('buoyancy'),
       'Upward push from fluid density on the submerged part of the tire. Changes only when the wheel sits higher or lower.'},
     {'Weight on the hard ground', function(x, base)
-      local value = fmt(x.support) .. ' N (' .. string.format('%.0f%%', x.weight > 0 and x.support / x.weight * 100 or 0) .. ')'
-      if base and math.abs(x.support - base.support) > 0.5 then value = value .. '  (' .. signed(x.support - base.support) .. ')' end
-      return value
+      local share = string.format(' (%.0f%%)', x.weight > 0 and x.support / x.weight * 100 or 0)
+      return u('force', x.support) .. share .. (base and math.abs(x.support - base.support) > 0.5
+        and ('  (' .. signed(units.value('force', x.support - base.support)) .. ')') or '')
     end, 'What the tire still presses onto the hard ground. Only this part makes grip.'},
-    {'Wheel slip speed', function(x) return fmt(x.slipSpeed) .. ' m/s' end,
+    {'Wheel slip speed', function(x) return u('speed', x.slipSpeed) end,
       'How fast the tire surface slides over the ground: the slip setting x speed.'},
     {'Tire state', function(x) return x.state end,
       'Where the tire is on the friction curve at this slip.'},
@@ -474,12 +502,12 @@ local function wheelTable(w, w0, cw, cmpName)
       if x.hydroShare > 0.0005 then value = value .. string.format(' (incl. +%.3f hydrodynamic)', x.hydroShare) end
       return value
     end, 'Friction coefficient at this slip speed. Hydrodynamic friction adds more as slip speed grows.'},
-    {'Grip force at this slip', function(x) return fmt(x.grip) .. ' N (' .. string.format('%.2f g', x.gripG) .. ')' end,
+    {'Grip force at this slip', function(x) return u('force', x.grip) .. string.format(' (%.2f g)', x.gripG) end,
       'Accelerating or braking force the tire can make now. In g: how hard this wheel could push its own load.'},
-    {'Best grip (ideal slip)', function(x) return fmt(x.peakGrip) .. ' N (' .. string.format('%.2f g', x.peakGripG) .. ')' end,
+    {'Best grip (ideal slip)', function(x) return u('force', x.peakGrip) .. string.format(' (%.2f g)', x.peakGripG) end,
       'The most the tire can make at this speed with the best slip.'},
     {'Grip left after drag', function(x)
-      return fmt(x.pushMargin) .. ' N, ' .. (x.pushMargin >= 0 and 'can accelerate' or 'bogs down')
+      return u('force', x.pushMargin) .. ', ' .. (x.pushMargin >= 0 and 'can accelerate' or 'bogs down')
     end, 'Best grip minus fluid drag. Negative means the wheel cannot push itself through at this speed.'}
   }
   local flags = im.TableFlags_Borders + im.TableFlags_RowBg
@@ -501,17 +529,16 @@ end
 
 local function wheelTab(name, p, cp, cmpName)
   wrapped('One tire rolling straight ahead through this ground. Move the speed slider: every value below updates for that speed. '
-    .. 'Predicted from the measured rules. Checked on a racetruck and a UTV: drag within about 20% at 0.1 m depth, '
+    .. 'Predicted from the measured rules. Checked on a racetruck and a UTV: drag within about 20% at ' .. u('shortLength', 0.1) .. ' depth, '
     .. 'up to 1.8x too high in shallow sand at speed, and real tires lose about half the grip shown here to buoyancy '
     .. '(docs/groundmodel-design-guide.md).')
   im.SetNextItemWidth(-160)
-  im.SliderFloat('Speed (km/h)', wheelSpeed, 0, 200, '%.0f km/h')
-  local speed = wheelSpeed[0] / 3.6
-  im.SameLine(); text(string.format('%.1f m/s', speed))
-  im.SetNextItemWidth(200); im.SliderFloat('Load on wheel (kg)', wheelLoad, 50, 1500, '%.0f kg')
+  unitSlider('Speed', wheelSpeed, 0, 200 / 3.6, 'speed')
+  local speed = wheelSpeed[0]
+  im.SetNextItemWidth(200); unitSlider('Load on wheel', wheelLoad, 50, 1500, 'mass')
   im.SameLine(); im.SetNextItemWidth(200); im.SliderFloat('Wheel slip (%)', wheelSlip, 0, 100, '%.0f%%')
-  im.SetNextItemWidth(200); im.SliderFloat('Tire diameter (m)', wheelDiameter, 0.3, 1.6, '%.2f m')
-  im.SameLine(); im.SetNextItemWidth(200); im.SliderFloat('Tire width (m)', wheelWidth, 0.08, 0.6, '%.2f m')
+  im.SetNextItemWidth(200); unitSlider('Tire diameter', wheelDiameter, 0.3, 1.6, 'shortLength', 1)
+  im.SameLine(); im.SetNextItemWidth(200); unitSlider('Tire width', wheelWidth, 0.08, 0.6, 'shortLength', 1)
   contactCombo(260)
 
   local w = behavior.wheel(p, wheelOpts(speed))
@@ -519,35 +546,39 @@ local function wheelTab(name, p, cp, cmpName)
   local cw = cp and behavior.wheel(cp, wheelOpts(speed))
   local good, bad, calm = im.ImVec4(0.45, 0.9, 0.45, 1), im.ImVec4(1, 0.45, 0.35, 1), im.ImVec4(0.75, 0.75, 0.75, 1)
   if w.depth <= 0 then
-    im.TextColored(calm, string.format('Hard surface: no fluid, so speed adds no drag or lift. Grip at this slip: %s N (%.2f g).', fmt(w.grip), w.gripG))
+    im.TextColored(calm, string.format('Hard surface: no fluid, so speed adds no drag or lift. Grip at this slip: %s (%.2f g).', u('force', w.grip), w.gripG))
   elseif w.floating then
     im.TextColored(bad, 'Floating: the fluid carries the whole wheel, so the tire never reaches the hard ground and has no grip.')
   elseif w.pushMargin < 0 then
-    im.TextColored(bad, string.format('Bogs down: fluid drag (%s N) is more than the best grip this wheel can make (%s N).', fmt(w.drag), fmt(w.peakGrip)))
+    im.TextColored(bad, string.format('Bogs down: fluid drag (%s) is more than the best grip this wheel can make (%s).', u('force', w.drag), u('force', w.peakGrip)))
   else
-    im.TextColored(good, string.format('Rolls through: drag takes %.1f%% of the wheel weight, and %s N of grip is left to accelerate or brake.',
-      w.dragShare * 100, fmt(w.pushMargin)))
+    im.TextColored(good, string.format('Rolls through: drag takes %.1f%% of the wheel weight, and %s of grip is left to accelerate or brake.',
+      w.dragShare * 100, u('force', w.pushMargin)))
   end
   wheelDiagram('##wheelDiagram', p, w)
   im.Spacing()
   wheelTable(w, w0, cw, cmpName)
 
   im.Spacing(); im.Separator(); text('Across speeds (the line marks the slider speed)')
-  local maxKmh = wheelSpeed[0] > 100 and 200 or 120
-  local ws = wheelSeries('current', p, maxKmh)
-  local cs = cp and wheelSeries('compare', cp, maxKmh)
-  local marker = {{at = wheelSpeed[0], label = 'slider'}}
+  local maxSpeed = (wheelSpeed[0] > 100 / 3.6 and 200 or 120) / 3.6
+  local ws = wheelSeries('current', p, maxSpeed)
+  local cs = cp and wheelSeries('compare', cp, maxSpeed)
+  local marker = {{at = units.value('speed', wheelSpeed[0]), label = 'slider'}}
+  local function series(cache, field, yKind) return inUnits('speed', yKind, function(v) return sampled(cache, field, v) end) end
   local forces = {
-    {label = name .. ' drag', color = colors.current, thick = 2.5, fn = function(x) return sampled(ws, 'drag', x) end},
-    {label = name .. ' best grip', color = colors.grip, fn = function(x) return sampled(ws, 'peakGrip', x) end},
-    {label = name .. ' lift', color = colors.upward, fn = function(x) return sampled(ws, 'lift', x) end}
+    {label = name .. ' drag', color = colors.current, thick = 2.5, fn = series(ws, 'drag', 'force')},
+    {label = name .. ' best grip', color = colors.grip, fn = series(ws, 'peakGrip', 'force')},
+    {label = name .. ' lift', color = colors.upward, fn = series(ws, 'lift', 'force')}
   }
-  if cs then forces[#forces + 1] = {label = cmpName .. ' drag', color = colors.compare, fn = function(x) return sampled(cs, 'drag', x) end} end
-  chart('##wheelForces', 200, {xMax = maxKmh, xName = 'Speed', xUnit = 'km/h', yName = 'Force on the wheel (N)', series = forces, vmarkers = marker})
-  local sinkSeries = {{label = name, color = colors.current, thick = 2.5, fn = function(x) return sampled(ws, 'sink', x, 100) end}}
-  if cs then sinkSeries[#sinkSeries + 1] = {label = cmpName, color = colors.compare, fn = function(x) return sampled(cs, 'sink', x, 100) end} end
-  chart('##wheelSink', 170, {xMax = maxKmh, xName = 'Speed', xUnit = 'km/h', yName = 'How deep the wheel sits (cm)', series = sinkSeries,
-    vmarkers = marker, hmarkers = p.defaultDepth > 0 and {{at = p.defaultDepth * 100, label = 'hard ground'}} or nil})
+  if cs then forces[#forces + 1] = {label = cmpName .. ' drag', color = colors.compare, fn = series(cs, 'drag', 'force')} end
+  local xMax, xUnit = units.value('speed', maxSpeed), units.label('speed')
+  chart('##wheelForces', 200, {xMax = xMax, xName = 'Speed', xUnit = xUnit, yName = 'Force on the wheel (' .. units.label('force') .. ')',
+    series = forces, vmarkers = marker})
+  local sinkSeries = {{label = name, color = colors.current, thick = 2.5, fn = series(ws, 'sink', 'shortLength')}}
+  if cs then sinkSeries[#sinkSeries + 1] = {label = cmpName, color = colors.compare, fn = series(cs, 'sink', 'shortLength')} end
+  chart('##wheelSink', 170, {xMax = xMax, xName = 'Speed', xUnit = xUnit, yName = 'How deep the wheel sits (' .. units.label('shortLength') .. ')',
+    series = sinkSeries, vmarkers = marker,
+    hmarkers = p.defaultDepth > 0 and {{at = units.value('shortLength', p.defaultDepth), label = 'hard ground'}} or nil})
 end
 
 -- ctx: {name, kind, data, candidates = {{label, data}}}. Returns nothing.
