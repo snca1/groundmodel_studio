@@ -407,8 +407,8 @@ This is a prediction. Real tires deform, have sidewall and tread triangles at va
 - Does `shearStrength` act on tire nodes specifically? Tires have `softnessCoef` and `treadCoef`, which these probes didn't exercise. It could also matter under conditions not tested here, such as large contact pressure, partial submersion or static meshes.
 - Does the triangle `dragCoef` scale fluid drag? All probes used the default of 100.
 - `roughnessCoefficient` was not tested.
-- Tire load sensitivity (`noLoadCoef`, `fullLoadCoef`, `loadSensitivitySlope`) scales grip and was disabled on the probes.
-- Is the stable +0.17 exponent offset and ×1.05 speed scale an engine constant, or an effect of the rigid probe? A test with a real vehicle's tire would settle it.
+- ~~Tire load sensitivity~~ Measured on real tires: factor = fullLoadCoef + (noLoadCoef − fullLoadCoef) · exp(−slope · 0.62 · load per tire), within ±3.3% on 7 tires ([hard-ground-grip-measurements.md](hard-ground-grip-measurements.md)). Tire size and width made no difference.
+- ~~Is the stable +0.17 exponent offset and ×1.05 speed scale an engine constant, or an effect of the rigid probe?~~ A real pickup tire followed the same curve within about ±8% from 0.3 to 12 m/s of slip ([hard-ground-grip-measurements.md](hard-ground-grip-measurements.md)).
 - ~~Do the wheel-at-speed predictions match a real vehicle?~~ Checked: see the table above and [groundmodel-design-guide.md](groundmodel-design-guide.md).
 - ~~How do partial submersion and drag on surfaces at an angle work?~~ Angle: drag acts on the full velocity ([fluid-traction-measurements.md](fluid-traction-measurements.md)). Partial submersion is still open: tire sidewalls count at only about 35%.
 - **Mixed material on the probe strips.** Probe runs on strip 1 above about 10 m/s, and on strip 2 above about 5 m/s, crossed small patches of `GLAMIS_SAND` that weren't overridden (only `GLAMIS_WASH_SAND` and `DIRT_GRASS` were). The friction fits use ≤ 10 m/s and are not affected. High-speed probe points (14–28 m/s) and the floating-box runs `tow_Q*` at 7–10 m/s may include it. The vehicle tests override both sands.

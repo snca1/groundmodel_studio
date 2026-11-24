@@ -5,13 +5,13 @@ local im = ui_imgui
 local behavior = require('ge/extensions/groundmodelStudio/behavior')
 local model = require('ge/extensions/groundmodelStudio/model')
 local units = require('ge/extensions/groundmodelStudio/units')
-local ffi = require('ffi')
 
 -- Slider values are kept in SI (m/s, kg, m, kg/m2) and shown in the game's display units.
 local compareLabel = '(ASPHALT)'
 local frictionRange = im.FloatPtr(20)
 local fluidRange = im.FloatPtr(5)
 local floatLoad = im.FloatPtr(150) -- kg per m2 of flat underside, for the floating line
+local frictionLoad = im.FloatPtr(500) -- kg on one tire, for the load-sensitive tire curve
 local contactKey = behavior.defaultContact.key
 local tireRadius = 0.35 -- metres, a typical passenger tire, for the depth diagram
 local samples = 120
@@ -256,7 +256,16 @@ local function frictionTab(name, p, cp, cmpName)
   im.SameLine()
   im.SetNextItemWidth(180)
   unitSlider('Max slip speed', frictionRange, 2, 60, 'speed')
+  im.SameLine()
+  im.SetNextItemWidth(180)
+  unitSlider('Load on tire', frictionLoad, 50, 1500, 'mass')
+  if im.IsItemHovered() then im.SetTooltip('Weight on one tire, for the tire curve: lighter tires grip more (tire load sensitivity).') end
+  local factor = behavior.loadFactor(contact, frictionLoad[0] * behavior.gravity)
   local series = {{label = name, color = colors.current, thick = 2.5, fn = inUnits('speed', nil, function(v) return behavior.friction(p, v, contact) end)}}
+  if contact.loadSensitivity then
+    series[#series + 1] = {label = string.format('%s, tire at %s (x%.2f)', name, u('mass', frictionLoad[0]), factor), color = colors.grip,
+      fn = inUnits('speed', nil, function(v) return behavior.friction(p, v, contact) * factor end)}
+  end
   if cp then series[#series + 1] = {label = cmpName, color = colors.compare, fn = inUnits('speed', nil, function(v) return behavior.friction(cp, v, contact) end)} end
   chart('##frictionChart', 260, {
     xMax = units.value('speed', frictionRange[0]), xName = 'Slip speed', xUnit = units.label('speed'), yName = 'Friction coefficient (x strength)', series = series,
@@ -266,7 +275,9 @@ local function frictionTab(name, p, cp, cmpName)
   })
   wrapped(string.format('Grip at each slip speed: starts at static friction, falls toward sliding friction, and rises again with hydrodynamic friction. '
     .. 'The tire sets the shape: with this contact the drop happens around %.2f x the Stribeck velocity (measured in game). '
-    .. 'Tire load sensitivity is not included.', behavior.stribeckVelScale * contact.velMult))
+    .. 'Slip speed is how fast the tread slides over the ground, braking or spinning: a locked wheel slides at the vehicle speed, a spinning '
+    .. 'one at its wheelspin. Checked on a pickup on hard ground: locked-wheel and wheelspin grip follow this curve within about 8%%, times the '
+    .. 'tire factor for its load. Tire size and width (0.63-0.80 m, 185-235 mm) made no measurable difference.', behavior.stribeckVelScale * contact.velMult))
   im.Spacing()
   local s, cs = behavior.summary(p, contact), cp and behavior.summary(cp, contact)
   local rows = {
@@ -349,22 +360,29 @@ end
 -- Wheel at speed: one tire moving straight ahead through the selected groundmodel.
 local wheelSpeed = im.FloatPtr(50 / 3.6) -- m/s
 local wheelLoad = im.FloatPtr(400) -- kg on this wheel
-local defaultTireSize = '225/65R17'
-local tireSize = im.ArrayChar(32, defaultTireSize) -- as printed on the sidewall
-local tire = behavior.parseTireSize(defaultTireSize) -- metres: diameter, width, rim
-local tireSizeError
+local tireDiameter = im.FloatPtr(0.724) -- m, overall tire diameter
+-- Tread width follows the tire size: measured tires (UTV, racetruck, five pickup tires)
+-- are 0.24-0.30 x their diameter.
+local widthPerDiameter = 0.28
+local wheelSize = im.FloatPtr(0.432) -- m, wheel (rim) diameter: the sidewalls run from it to the tread
+-- Tire dimensions in metres; the wheel always stays smaller than the tire.
+local function tire()
+  return {diameter = tireDiameter[0], width = tireDiameter[0] * widthPerDiameter, rim = math.min(wheelSize[0], tireDiameter[0] * 0.95)}
+end
 local wheelSpin = im.FloatPtr(0) -- m/s the tread surface moves faster than the ground
 local maxSpin = 30 -- m/s, range of the wheelspin chart and the best-push search
 local wheelCache = {}
 
 local function wheelOpts(speed, spin)
-  return {speed = speed, load = wheelLoad[0], radius = tire.diameter / 2, width = tire.width,
-    rim = tire.rim / 2, spin = spin or wheelSpin[0], contact = contactKey}
+  local t = tire()
+  return {speed = speed, load = wheelLoad[0], radius = t.diameter / 2, width = t.width,
+    rim = t.rim / 2, spin = spin or wheelSpin[0], contact = contactKey}
 end
 
 -- Everything a wheel result depends on, so results are recomputed only when it changes.
 local function signatureOf(p, extra)
-  local parts = {wheelLoad[0], tire.diameter, tire.width, tire.rim, wheelSpin[0], contactKey, extra or ''}
+  local t = tire()
+  local parts = {wheelLoad[0], t.diameter, t.width, t.rim, wheelSpin[0], contactKey, extra or ''}
   for _, field in ipairs(model.fields) do
     if field.kind == 'number' then parts[#parts + 1] = p[field.key] end
   end
@@ -548,8 +566,10 @@ local function wheelTable(w, w0, cw, cmpName)
     {'Grip coefficient', function(x)
       local value = string.format('%.3f', x.mu)
       if x.hydroShare > 0.0005 then value = value .. string.format(' (incl. +%.3f hydrodynamic)', x.hydroShare) end
+      if math.abs(x.tireFactor - 1) > 0.0005 then value = value .. string.format(' x %.2f tire = %.3f', x.tireFactor, x.mu * x.tireFactor) end
       return value
-    end, 'Friction coefficient at this slip speed. Hydrodynamic friction adds more as slip speed grows.'},
+    end, 'Groundmodel friction at this slip speed, times the tire load sensitivity: lightly loaded tires grip more, heavily loaded ones less '
+      .. '(measured on 7 tires; tire size and width made no difference). Hydrodynamic friction adds more as slip speed grows.'},
     {'Ground grip at this wheelspin', function(x) return u('force', x.grip) .. string.format(' (%.2f g)', x.gripG) end,
       'Force the hard ground can give the tire now; with no wheelspin, the static grip available. In g: how hard this wheel could push its own load.'},
     {'Total push at this wheelspin', function(x) return u('force', x.push) .. string.format(' (%.2f g)', x.weight > 0 and x.push / x.weight or 0) end,
@@ -590,20 +610,16 @@ local function wheelTab(name, p, cp, cmpName)
   im.SetNextItemWidth(200); unitSlider('Load on wheel', wheelLoad, 50, 1500, 'mass')
   im.SameLine(); im.SetNextItemWidth(200); unitSlider('Wheelspin', wheelSpin, 0, maxSpin, 'speed', 1)
   if im.IsItemHovered() then im.SetTooltip('How much faster the tire surface moves than the ground. A spinning tire pushes on the fluid, even when it floats.') end
-  im.SetNextItemWidth(200)
-  if im.InputText('Tire size', tireSize, im.ArraySize(tireSize)) then
-    local parsed, err = behavior.parseTireSize(ffi.string(tireSize))
-    if parsed then tire, tireSizeError = parsed, nil else tireSizeError = err end
-  end
+  im.SetNextItemWidth(200); unitSlider('Tire size', tireDiameter, 0.3, 1.6, 'shortLength', 1)
   if im.IsItemHovered() then
-    im.SetTooltip('As printed on the sidewall: 35x12.50R15 (inches: diameter x width, rim) or 285/70R17 (width mm / sidewall %, rim inches). '
-      .. 'Tread width and sidewall height set how much tire is in the fluid.')
+    im.SetTooltip(string.format('Overall tire diameter. Sets how much tread is in the fluid; the tread width is taken as %.2f x the size '
+      .. '(%s here), like the measured tires. On hard ground, tire size and width made no measurable difference to grip.',
+      widthPerDiameter, u('shortLength', tireDiameter[0] * widthPerDiameter)))
   end
-  im.SameLine()
-  if tireSizeError then
-    im.TextColored(im.ImVec4(1, 0.45, 0.35, 1), tireSizeError .. ' (still using the last size)')
-  else
-    text(u('shortLength', tire.diameter) .. ' tall, ' .. u('shortLength', tire.width) .. ' wide, ' .. u('shortLength', tire.rim) .. ' rim')
+  im.SameLine(); im.SetNextItemWidth(200); unitSlider('Wheel size', wheelSize, 0.2, 1.2, 'shortLength', 1)
+  if im.IsItemHovered() then
+    im.SetTooltip('Wheel (rim) diameter. The sidewalls run from the wheel to the tread, so a smaller wheel puts more sidewall in the fluid. '
+      .. 'Kept below the tire size.')
   end
   contactCombo(260)
 
@@ -669,6 +685,143 @@ local function wheelTab(name, p, cp, cmpName)
     hmarkers = p.defaultDepth > 0 and {{at = units.value('shortLength', p.defaultDepth), label = 'hard ground'}} or nil})
 end
 
+-- Corners and slopes: side grip by slip angle, peak side grip across speeds and the
+-- steepest slopes, for the tire set in the Wheel at speed tab.
+local cornerTire = behavior.tires[1].key
+local maxAngle = 30 -- degrees, range of the slip-angle chart
+local function cornerOpts(speed)
+  local t = tire()
+  return {speed = speed, load = wheelLoad[0], radius = t.diameter / 2, width = t.width, rim = t.rim / 2,
+    contact = contactKey, tire = cornerTire}
+end
+
+local function tireCombo(width)
+  local current = behavior.tireByKey[cornerTire] or behavior.tires[1]
+  im.SetNextItemWidth(width)
+  if im.BeginCombo('Tire type', current.label) then
+    for _, option in ipairs(behavior.tires) do
+      if im.Selectable1(option.label, option.key == current.key) then cornerTire = option.key end
+      if im.IsItemHovered() then im.SetTooltip(option.help) end
+    end
+    im.EndCombo()
+  end
+end
+
+local function cornerCurve(key, p, speed)
+  return cached('corner ' .. key, signatureOf(p, cornerTire .. '|' .. speed), function()
+    return behavior.corneringCurve(p, cornerOpts(speed), maxAngle, 30)
+  end)
+end
+
+-- Peak side grip at evenly spaced speeds.
+local function peakSeries(key, p, maxSpeed)
+  return cached('peaks ' .. key, signatureOf(p, cornerTire .. '|' .. maxSpeed), function()
+    local series = {maxSpeed = maxSpeed, n = 30, points = {}}
+    for i = 0, series.n do
+      local speed = math.max(maxSpeed * i / series.n, 0.5)
+      local best = behavior.corneringCurve(p, cornerOpts(speed), maxAngle, 30).best
+      series.points[i] = {total = best.total, angle = best.angle, radius = math.min(behavior.turnRadius(speed, best.total), 1e4)}
+    end
+    return series
+  end)
+end
+
+local function slopeText(deg, share)
+  return string.format('%.0f deg (%.0f%% grade, %.2f x the load)', deg, math.tan(math.rad(deg)) * 100, share)
+end
+
+local function cornersTab(name, p, cp, cmpName)
+  wrapped('Cornering and climbing with the tire from the Wheel at speed tab. Measured on a pickup and a UTV held at set slip angles, '
+    .. 'and on 10, 16 and 31 degree slopes (docs/cornering-climbing-measurements.md). Side grip follows the model within about 6% rms; '
+    .. 'the pickup itself topped out near 0.82-0.9 g, and in sand it cornered 10-15% below the model (the UTV did not).')
+  im.SetNextItemWidth(-160)
+  unitSlider('Speed', wheelSpeed, 1, 200 / 3.6, 'speed')
+  local speed = math.max(wheelSpeed[0], 0.5)
+  im.SetNextItemWidth(200); unitSlider('Load on wheel', wheelLoad, 50, 1500, 'mass')
+  im.SameLine(); im.SetNextItemWidth(200); unitSlider('Tire size', tireDiameter, 0.3, 1.6, 'shortLength', 1)
+  tireCombo(260)
+  im.SameLine()
+  contactCombo(260)
+
+  local curve = cornerCurve('current', p, speed)
+  local ccurve = cp and cornerCurve('compare', cp, speed)
+  local best = curve.best
+  local good = im.ImVec4(0.45, 0.9, 0.45, 1)
+  im.TextColored(good, string.format('Most side grip at %s: %.2f g at %.0f deg of slip angle. Tightest steady turn: %s radius.',
+    u('speed', speed), best.total, best.angle, u('length', behavior.turnRadius(speed, best.total))))
+  local function byAngle(c, field) return function(a) return sampled({maxSpeed = c.maxAngle, n = c.n, points = c.points}, field, a) end end
+  local lines = {{label = name .. ' side grip', color = colors.current, thick = 2.5, fn = byAngle(curve, 'total')}}
+  if p.defaultDepth > 0 then lines[#lines + 1] = {label = name .. ' from the fluid', color = colors.upward, fn = byAngle(curve, 'fluid')} end
+  if ccurve then lines[#lines + 1] = {label = cmpName .. ' side grip', color = colors.compare, fn = byAngle(ccurve, 'total')} end
+  chart('##cornerAngle', 220, {xMax = maxAngle, xName = 'Slip angle', xUnit = 'deg', yName = 'Side grip (g, per unit load)', series = lines,
+    vmarkers = {{at = best.angle, label = 'most grip'}}})
+  wrapped(string.format('Side grip builds with slip angle at the cornering stiffness of the tire (%.3f x load per degree for this tire), '
+    .. 'then levels off at the friction of the ground. The tread slides sideways at about 0.9 x speed x sin(slip angle) (%s at the peak here), '
+    .. 'and grip follows the friction curve at that slip speed, so the Stribeck velocity and the static-to-sliding drop decide how much '
+    .. 'cornering grip is left at speed. Load moving to the outside tires lowers the tire factor (x%.2f at the peak).',
+    best.stiffness * math.pi / 180, u('speed', best.slipSpeed), best.tireFactor))
+
+  im.Spacing(); im.Separator(); text('Most side grip across speeds (the line marks the slider speed)')
+  local maxSpeed = (wheelSpeed[0] > 100 / 3.6 and 200 or 120) / 3.6
+  local peaks = peakSeries('current', p, maxSpeed)
+  local cpeaks = cp and peakSeries('compare', cp, maxSpeed)
+  local function bySpeed(series, field, yKind) return inUnits('speed', yKind, function(v) return sampled(series, field, v) end) end
+  local peakLines = {{label = name, color = colors.current, thick = 2.5, fn = bySpeed(peaks, 'total')}}
+  if cpeaks then peakLines[#peakLines + 1] = {label = cmpName, color = colors.compare, fn = bySpeed(cpeaks, 'total')} end
+  local xMax, xUnit = units.value('speed', maxSpeed), units.label('speed')
+  local marker = {{at = units.value('speed', wheelSpeed[0]), label = 'slider'}}
+  chart('##cornerPeaks', 180, {xMax = xMax, xName = 'Speed', xUnit = xUnit, yName = 'Most side grip (g)', series = peakLines, vmarkers = marker,
+    hmarkers = {{at = p.strength * p.staticFrictionCoefficient, label = 'static'}, {at = p.strength * p.slidingFrictionCoefficient, label = 'sliding'}}})
+  wrapped('When static friction is above sliding friction, cornering grip falls with speed: the same slip angle slides the tread faster. '
+    .. 'A flat friction curve (static = sliding) corners the same at every speed.')
+
+  im.Spacing(); im.Separator(); text('Slopes')
+  local climb = cached('climb', signatureOf(p, 'climb'), function() return behavior.climb(p, wheelOpts(behavior.climbSpeed)) end)
+  local cclimb = cp and cached('cclimb', signatureOf(cp, 'climb'), function() return behavior.climb(cp, wheelOpts(behavior.climbSpeed)) end)
+  local flags = im.TableFlags_Borders + im.TableFlags_RowBg
+  if im.BeginTable('##climbTable', cclimb and 4 or 3, flags) then
+    im.TableSetupColumn('Steepest slope')
+    im.TableSetupColumn(name)
+    if cclimb then im.TableSetupColumn(cmpName) end
+    im.TableSetupColumn('What it means')
+    im.TableHeadersRow()
+    local rows = {
+      {'Parked, brakes on', 'parked', 'parkedShare', 'Static grip on the hard ground. Steeper than this, a braked vehicle slides down.'},
+      {'Climbing, best wheelspin', 'best', 'bestShare', 'With every wheel driven at its best slip (locked differentials or good traction control), '
+        .. 'at a crawl, after the rolling resistance of the tire itself (' .. fmt(behavior.tireRolling) .. ' x load) and the fluid drag.'},
+      {'Climbing, wheels spinning', 'spinning', 'spinningShare', string.format('Wheels spinning at %s, as with open differentials: one tire '
+        .. 'per axle spins and the axle gets twice its push. Where grip rises with wheelspin the engine may run out first.', u('speed', behavior.climbSpin))}
+    }
+    -- In soft ground the fluid push of a spinning tire reads high in shallow layers, so the
+    -- climbing rows also show the slope from ground grip alone.
+    local function cell(c, row)
+      local value = slopeText(c[row[2]], c[row[3]])
+      local ground = c[row[2] .. 'Ground']
+      if ground and c.fluidPush and math.abs(ground - c[row[2]]) > 0.5 then
+        value = value .. string.format('; ground grip alone %.0f deg', ground)
+      end
+      return value
+    end
+    for _, row in ipairs(rows) do
+      im.TableNextRow()
+      im.TableNextColumn(); text(row[1])
+      im.TableNextColumn(); text(cell(climb, row))
+      if cclimb then im.TableNextColumn(); text(cell(cclimb, row)) end
+      im.TableNextColumn(); wrapped(row[4])
+    end
+    im.EndTable()
+  end
+  if climb.fluidPush then
+    im.TextColored(im.ImVec4(1, 0.75, 0.3, 1), 'Soft ground: read the climbing rows as an upper limit.')
+    wrapped('They include the fluid push of spinning tires, which reads high in shallow layers (UTV at 0.1 m depth: 1.4 x the measured thrust). '
+      .. 'A pickup in 0.08 m of sand measured 0.70 x its load of wheelspin traction, close to the ground grip alone. With a fluid layer, real '
+      .. 'tires also gripped up to 17% less than the friction curve (pickup; the UTV lost little).')
+  end
+  wrapped('Measured on 10, 16 and 31 degree slopes: the load on the wheels is the weight x cos(slope), and grip, rolling resistance and '
+    .. 'wheelspin traction per unit of that load are the same as on flat ground (within about 3%, hard ground and sand). The fluid layer '
+    .. 'stays the same depth on a slope. So a slope needs push per load of tan(slope) plus the rolling resistance.')
+end
+
 -- ctx: {name, kind, data, candidates = {{label, data}}}. Returns nothing.
 function M.draw(ctx)
   palette()
@@ -694,11 +847,12 @@ function M.draw(ctx)
     im.EndCombo()
   end
   local cp = comparison()
-  im.TextColored(im.ImVec4(0.7, 0.7, 0.7, 1), 'Curves fitted to in-game measurements (BeamNG 0.40.4). Tire load sensitivity and vehicle setup also affect real grip.')
+  im.TextColored(im.ImVec4(0.7, 0.7, 0.7, 1), 'Curves fitted to in-game measurements (BeamNG 0.40.4), including tire load sensitivity. Vehicle setup (weight transfer, differentials) also affects real grip.')
   if im.BeginTabBar('##behaviorTabs') then
     if im.BeginTabItem('Friction') then frictionTab(name, p, cp, compareLabel); im.EndTabItem() end
     if im.BeginTabItem('Soft ground') then softGroundTab(name, p, cp, compareLabel); im.EndTabItem() end
     if im.BeginTabItem('Wheel at speed') then wheelTab(name, p, cp, compareLabel); im.EndTabItem() end
+    if im.BeginTabItem('Corners & slopes') then cornersTab(name, p, cp, compareLabel); im.EndTabItem() end
     if im.BeginTabItem('All values') then compareTable(p, cp, compareLabel); im.EndTabItem() end
     im.EndTabBar()
   end

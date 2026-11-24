@@ -13,9 +13,9 @@ Reference vehicles, measured on 2026-11-22:
 
 | Parameter | Measured effect | Use it for |
 |---|---|---|
-| `staticFrictionCoefficient` (s) | μ at zero slip. Real tires get **10–28% more** because of tire load sensitivity: the racetruck gets 1.10×, the light UTV 1.28×. | Grip when rolling and at small slip |
-| `slidingFrictionCoefficient` (k) | μ once slip is well past the Stribeck speed. k > s makes grip **rise** with wheelspin, like loose sand and dirt. | Grip while sliding or spinning |
-| `stribeckVelocity` (vs) | The static→sliding change happens around **1.05 × vs × tire stribeckVelMult** of slip speed (m/s). The tire's stribeckExponent (+0.17) sets how sharp it is. | Where grip changes with slip |
+| `staticFrictionCoefficient` (s) | μ at zero slip. Real tires get a **tire factor** from load sensitivity: the racetruck 1.10×, the pickup 1.02–1.08×, the light UTV 1.28× (formula in [hard-ground-grip-measurements.md](hard-ground-grip-measurements.md)). Tire size and width make no difference. | Grip when rolling and at small slip |
+| `slidingFrictionCoefficient` (k) | μ once slip is well past the Stribeck speed, for locked **and** spinning tires alike (slip speed is all that counts). k > s makes grip **rise** with wheelspin, like loose sand and dirt. | Grip while sliding or spinning |
+| `stribeckVelocity` (vs) | The static→sliding change happens around **1.05 × vs × tire stribeckVelMult** of slip speed (m/s). The tire's stribeckExponent (+0.17) sets how sharp it is. **In corners** the tread slides sideways at about 0.9 × speed × sin(slip angle), so vs also sets how much cornering grip is left at speed: with s 1.0 and k 0.6 the pickup peaked at 0.76 g with vs 1, 0.83 with 3 and 0.90 with 8 ([cornering-climbing-measurements.md](cornering-climbing-measurements.md)). | Where grip changes with slip |
 | `hydrodynamicFriction` (h) | Adds **h × slip speed** to μ, at any slip. | Extra bite from wheelspin (paddle effect); locked wheels plough harder |
 | `strength` | Multiplies all friction, including h. | Final calibration |
 | `defaultDepth` (d) | Hard ground sits at **terrain − d**. Tires and bodies sink to it unless buoyancy + lift carry them. Ground grip comes only from the hard ground: **a floating tire has none**, but still moves by spinning against the fluid. **d = 0 turns every fluid parameter off.** | Sinkage at rest |
@@ -85,7 +85,7 @@ Rules of thumb from this table:
 
 ## 3. Recipe: building a groundmodel from real-world targets
 
-1. **Grip.** Pick the real tire–surface μ you want, then divide by the tire factor: about 1.1 for heavy vehicles, about 1.25 for light ones.
+1. **Grip.** Pick the real tire–surface μ you want, then divide by the tire factor: about 1.05–1.1 for heavy vehicles, about 1.25 for light ones. The factor is fullLoadCoef + (noLoadCoef − fullLoadCoef) · exp(−loadSensitivitySlope · 0.62 · load per tire in N) ([hard-ground-grip-measurements.md](hard-ground-grip-measurements.md)); tire size and width don't change it.
    - For loose sand or dirt, set k a little above s so grip rises with wheelspin. Sand: s ≈ 0.55, k ≈ 0.62.
    - Add `hydrodynamicFriction` of 0.005–0.015 for bite from wheelspin. Above about 0.02, a spinning or locked wheel becomes very sticky (+0.4 μ at 20 m/s slip).
 2. **Stribeck velocity.** Choose where grip should change, in m/s of slip. Remember the tire multiplies it by about 1.05 × 1.2.
@@ -104,7 +104,7 @@ Rules of thumb from this table:
 7. **Anisotropy.**
    - 0.5–0.8 lowers resistance about 15–35% compared with 0 (from the a 0 / 0.5 / 1 runs) and lifts tires at speed: a planing or floaty feel.
    - 0 makes climbing out of the layer as hard as pushing in.
-8. **Check** the result in **Behavior graphs → Wheel at speed**. Set the tire size and use the wheelspin slider: floating wheels move only by wheelspin. Remember that rolling drag reads about 30% low at 5–10 m/s and high at 20 m/s in shallow sand, and that grip loss from buoyancy is over-predicted. For final numbers, re-run the vehicle tow test (section 6).
+8. **Check** the result in **Behavior graphs → Wheel at speed**, and cornering and climbing in **Corners & slopes**. Set the tire size and wheel size, and use the wheelspin slider: floating wheels move only by wheelspin. Remember that rolling drag reads about 30% low at 5–10 m/s and high at 20 m/s in shallow sand, and that grip loss from buoyancy is over-predicted. For final numbers, re-run the vehicle tow test (section 6).
 
 ## 4. GLAMIS_SAND_RESEARCH
 
@@ -159,7 +159,8 @@ The biggest change from the stock sand is grip. The stock density of 25000 lets 
 - **Ripples and whoops:** `roughnessCoefficient` showed no effect on towing resistance. Model those with terrain shape instead.
 - **Wheelspin traction** in fluid was measured on the UTV ([fluid-traction-measurements.md](fluid-traction-measurements.md)): floating at depth 0.3 it still pulls 0.46 × weight held still at full throttle, all from the fluid.
 - **Tire pressure** (4.6–29 psi) changes fluid sinkage, thrust and drag by 10% or less; it mainly changes rolling resistance on every surface.
-- **Not tested yet:** lateral (cornering) grip, climbing slopes, and wheelspin traction on other vehicles' tires.
+- **Cornering and slopes** were measured on the pickup and UTV ([cornering-climbing-measurements.md](cornering-climbing-measurements.md)). Side grip rises with slip angle at a rate set by the tire (0.136 × load per degree for the pickup, 0.22 for the UTV), whatever the groundmodel. It then follows the friction curve at the tread's sideways slip speed. A fluid layer adds almost no side force; with a fluid layer, the pickup cornered (and braked) about 15% below the same friction on hard ground, while the UTV did not. On slopes, grip, rolling resistance and wheelspin traction scale with the weight × cos(slope), so the steepest climb is atan(push per load − rolling resistance per load).
+- **Not tested yet:** wheelspin traction on other vehicles' tires in fluid, and a free climb from rest (engine and gearing limits).
 
 ## 6. Re-testing quickly
 

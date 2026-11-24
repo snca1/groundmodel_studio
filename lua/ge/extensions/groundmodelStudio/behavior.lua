@@ -12,7 +12,16 @@
 --             shearStrength had no measurable effect.
 --             Ground friction needs the hard ground: a floating tire gets none, but
 --             a spinning tire pushes on the fluid (docs/fluid-traction-measurements.md).
--- Tire load sensitivity and vehicle setup also affect real grip. No engine globals needed.
+--   tire      load sensitivity scales a tire's grip with its load (measured on 7 tires,
+--             3 vehicles, docs/hard-ground-grip-measurements.md):
+--             factor = fullLoadCoef + (noLoadCoef - fullLoadCoef) * exp(-slope * 0.62 * load N)
+--             Tire size and width had no measurable effect on grip on hard ground.
+--   corners   side grip = M * tanh(C * slip angle / M), M = friction at 0.9 x speed x
+--             sin(slip angle) x tire factor with load transfer; C is the tire's cornering
+--             stiffness (docs/cornering-climbing-measurements.md).
+--   slopes    everything scales with the normal load (weight x cos slope); the steepest
+--             climb is atan(push per load - rolling resistance per load).
+-- Vehicle setup (weight transfer, differentials) also affects real grip. No engine globals needed.
 local model = require('ge/extensions/groundmodelStudio/model')
 local M = {}
 
@@ -23,14 +32,19 @@ M.stribeckExponentOffset = 0.17
 
 -- Contact settings the friction curve can be drawn for. The groundmodel sets the friction
 -- levels; the touching node (usually a tire) sets the shape of the transition.
+-- Tires also carry load sensitivity (typical base-game values: noLoadCoef 1.36-1.41,
+-- fullLoadCoef 0.4-0.5, loadSensitivitySlope 0.0001-0.00017); bare nodes have none.
+local typicalLoad = {noLoad = 1.38, fullLoad = 0.5, slope = 0.00012}
 M.contacts = {
-  {key = 'tire', label = 'Typical tire (exponent 1.5, x1.2)', exponent = 1.5, velMult = 1.2,
-    help = 'Most common base-game tire node settings (stribeckExponent 1.5, stribeckVelMult 1.2).'},
-  {key = 'tire2', label = 'Tire, exponent 2 (x1.2)', exponent = 2, velMult = 1.2,
-    help = 'Second most common base-game tire setting (stribeckExponent 2, stribeckVelMult 1.2).'},
+  {key = 'tire', label = 'Typical tire (exponent 1.5, x1.2)', exponent = 1.5, velMult = 1.2, loadSensitivity = typicalLoad,
+    help = 'Most common base-game tire node settings (stribeckExponent 1.5, stribeckVelMult 1.2) with typical load sensitivity.'},
+  {key = 'tire2', label = 'Tire, exponent 2 (x1.2)', exponent = 2, velMult = 1.2, loadSensitivity = typicalLoad,
+    help = 'Second most common base-game tire setting (stribeckExponent 2, stribeckVelMult 1.2) with typical load sensitivity.'},
   {key = 'node', label = 'Bare node (JBeam default 1.75, x1)', exponent = 1.75, velMult = 1,
-    help = 'Body and chassis nodes without tire settings (JBeam defaults).'}
+    help = 'Body and chassis nodes without tire settings (JBeam defaults), no load sensitivity.'}
 }
+-- Measured: the load in the load-sensitivity formula acts like 0.62 x the wheel load.
+M.loadSensitivityScale = 0.62
 M.contactByKey = {}
 for _, contact in ipairs(M.contacts) do M.contactByKey[contact.key] = contact end
 M.defaultContact = M.contacts[1]
@@ -75,6 +89,14 @@ function M.friction(p, speed, contact)
   local blend = math.exp(-((speed / vs) ^ M.effectiveExponent(contact)))
   local mu = p.slidingFrictionCoefficient + (p.staticFrictionCoefficient - p.slidingFrictionCoefficient) * blend
   return p.strength * (mu + p.hydrodynamicFriction * speed)
+end
+
+-- Tire grip factor at a wheel load (N): how much more (or less) grip a tire with load
+-- sensitivity gets than the groundmodel friction. 1 for contacts without it.
+function M.loadFactor(contact, load)
+  local ls = contactOf(contact).loadSensitivity
+  if not ls then return 1 end
+  return ls.fullLoad + (ls.noLoad - ls.fullLoad) * math.exp(-ls.slope * M.loadSensitivityScale * math.max(load or 0, 0))
 end
 
 -- Slip speed where 90% of the static-to-sliding transition is complete.
@@ -151,32 +173,6 @@ end
 M.wheelDefaults = {speed = 10, load = 400, radius = 0.35, width = 0.22, spin = 0, rimRatio = 0.5}
 M.sidewallShare = 0.35
 local treadSteps, ringCount, ringSteps = 48, 6, 16
-
--- Tire size as printed on the sidewall, to metres: {diameter, width, rim}.
---   flotation  35x12.50R15, 27x9-14, 33x10.5x15: diameter x width, rim (inches)
---   metric     285/70R17, LT285/70R17, 225/45ZR18: width mm / sidewall % of width, rim inches
--- Returns nil and a message when the text is not a tire size.
-function M.parseTireSize(text)
-  local s = tostring(text or ''):upper():gsub('%s', '')
-  s = s:gsub('^LT', ''):gsub('^ST', ''):gsub('^P', ''):gsub('[A-Z]+$', '')
-  local inch = 0.0254
-  local diameter, width, rim
-  local a, b, c = s:match('^(%d+%.?%d*)X(%d+%.?%d*)[^%d%.]+(%d+%.?%d*)$')
-  if a then
-    diameter, width, rim = tonumber(a) * inch, tonumber(b) * inch, tonumber(c) * inch
-  else
-    a, b, c = s:match('^(%d+%.?%d*)/(%d+%.?%d*)[^%d%.]+(%d+%.?%d*)$')
-    if a then
-      width, rim = tonumber(a) / 1000, tonumber(c) * inch
-      diameter = rim + 2 * width * tonumber(b) / 100
-    end
-  end
-  if not diameter then return nil, 'Use a size like 35x12.50R15 or 285/70R17' end
-  if not (width > 0 and rim > 0 and diameter > rim and diameter >= 0.2 and diameter <= 3) then
-    return nil, 'That size does not make a tire (diameter must be larger than the rim)'
-  end
-  return {diameter = diameter, width = width, rim = rim}
-end
 
 -- Submerged cross-section area (m2) of a circle of radius r sunk h below the surface.
 local function segmentArea(r, h)
@@ -275,8 +271,10 @@ function M.wheel(p, opts)
   local slipSpeed = spin
   local mu = M.friction(p, slipSpeed, opts.contact)
   local peakMu = math.max(M.friction(p, 0, opts.contact), mu)
-  local grip = mu * support
-  local peakGrip = peakMu * support
+  -- Tire load sensitivity on the load the hard ground carries (buoyancy lightens it).
+  local tireFactor = M.loadFactor(opts.contact, support)
+  local grip = mu * tireFactor * support
+  local peakGrip = peakMu * tireFactor * support
   local drag = math.max(-fluidForce, 0)
   local vs = M.effectiveStribeckVelocity(p, opts.contact)
   local blend = math.exp(-((slipSpeed / math.max(vs, 1e-6)) ^ M.effectiveExponent(opts.contact)))
@@ -294,7 +292,7 @@ function M.wheel(p, opts)
     support = support,
     dragShare = weight > 0 and drag / weight or 0,
     dragPower = drag * v,
-    slipSpeed = slipSpeed, mu = mu, peakMu = peakMu, grip = grip, peakGrip = peakGrip,
+    slipSpeed = slipSpeed, mu = mu, peakMu = peakMu, tireFactor = tireFactor, grip = grip, peakGrip = peakGrip,
     hydroShare = p.strength * p.hydrodynamicFriction * slipSpeed,
     gripG = weight > 0 and grip / weight or 0, peakGripG = weight > 0 and peakGrip / weight or 0,
     -- Forward force the wheel makes at this wheelspin: ground grip (static grip at no
@@ -320,6 +318,149 @@ function M.spinCurve(p, opts, maxSpin, n)
   end
   curve.best = best
   return curve
+end
+
+-- Cornering: side grip of a tire rolling at a slip angle, fitted to held-slip-angle runs on
+-- a pickup and a UTV (docs/cornering-climbing-measurements.md; within about 6% rms):
+--   side mu = M * tanh(C * angle / M)
+--   M = friction at the tread's sideways slip speed (0.9 x speed x sin(angle)) x the tire
+--       factor, with the load moving to the outside tires (loadTransfer x side g)
+--   C = cornering stiffness per unit load (per radian): a tire property, not the ground's
+-- A fluid layer adds a small side force on the sunk tread: fluidSideShare x sin(angle) x
+-- drag stress at the sideways speed x the submerged tread area.
+M.tires = {
+  {key = 'road', label = 'Road / truck tire (pickup)', stiffness = 7.8,
+    help = 'Measured on a stock pickup (225/75R16): side grip builds 0.136 x load per degree of slip angle.'},
+  {key = 'offroad', label = 'Soft off-road tire (UTV)', stiffness = 12.8,
+    help = 'Measured on a stock UTV (8 psi buggy tires): side grip builds 0.22 x load per degree of slip angle.'}
+}
+M.tireByKey = {}
+for _, t in ipairs(M.tires) do M.tireByKey[t.key] = t end
+M.corneringSlipScale = 0.9
+M.loadTransfer = 0.75 -- share of the load moving to the outside tires per g of side force (both vehicles 0.73-0.81)
+M.fluidSideShare = 0.5
+
+local function stiffnessOf(tire)
+  if type(tire) == 'number' then return tire end
+  return (M.tireByKey[tire] or M.tires[1]).stiffness
+end
+
+-- Submerged tread area (m2) of a tire of radius r and width w sunk s.
+local function treadArea(r, w, s)
+  if s <= 0 then return 0 end
+  return w * r * 2 * math.acos(math.min(math.max(1 - math.min(s, 2 * r) / r, -1), 1))
+end
+
+-- How deep a tire sits for the cornering fluid force (same as rolling straight ahead).
+function M.corneringSink(p, opts)
+  if p.defaultDepth <= 0 then return 0 end
+  local d = M.wheelDefaults
+  opts = opts or {}
+  return M.wheel(p, {speed = opts.speed, load = opts.load, radius = opts.radius or d.radius, width = opts.width or d.width,
+    rim = opts.rim, contact = opts.contact}).sink
+end
+
+-- opts: speed (m/s), angle (deg), load (kg on this tire), radius, width, contact, tire
+-- ('road', 'offroad' or a stiffness per radian), sink (m, optional: computed when missing).
+-- Returns side grip per unit load and its parts.
+function M.sideGrip(p, opts)
+  opts = opts or {}
+  local d = M.wheelDefaults
+  local v = math.max(opts.speed or d.speed, 0)
+  local angle = math.rad(math.min(math.max(opts.angle or 0, 0), 90))
+  local load = math.max(opts.load or d.load, 0) * M.gravity
+  local r = math.max(opts.radius or d.radius, 0.05)
+  local w = math.max(opts.width or d.width, 0.01)
+  local slip = M.corneringSlipScale * v * math.sin(angle)
+  local base = M.friction(p, slip, opts.contact)
+  local C = stiffnessOf(opts.tire)
+  -- Fluid side force on the sunk tread, per unit load.
+  local fluid = 0
+  if p.defaultDepth > 0 and load > 0 then
+    local sink = opts.sink or M.corneringSink(p, opts)
+    fluid = M.fluidSideShare * math.sin(angle) * M.dragStress(p, v * math.sin(angle)) * treadArea(r, w, sink) / load
+  end
+  -- Side g, the load transfer it causes and the tire factor depend on each other: iterate.
+  local g, ground, avail, factor = 0.5, 0, 0, 1
+  for _ = 1, 8 do
+    local x = math.min(M.loadTransfer * g, 0.95)
+    factor = (M.loadFactor(opts.contact, load * (1 + x)) * (1 + x) + M.loadFactor(opts.contact, load * (1 - x)) * (1 - x)) / 2
+    avail = base * factor
+    ground = avail > 0 and avail * math.tanh(C * angle / avail) or 0
+    g = ground + fluid
+  end
+  return {speed = v, angle = math.deg(angle), slipSpeed = slip, mu = base, tireFactor = factor, available = avail,
+    ground = ground, fluid = fluid, total = ground + fluid, stiffness = C}
+end
+
+-- Side grip from 0 to maxAngle degrees at one speed, and the peak.
+function M.corneringCurve(p, opts, maxAngle, n)
+  n = n or 30
+  local curve = {maxAngle = maxAngle, n = n, points = {}}
+  local best
+  local sink = (opts or {}).sink or M.corneringSink(p, opts)
+  for i = 0, n do
+    local o = {sink = sink}
+    for k, value in pairs(opts or {}) do o[k] = value end
+    o.angle = maxAngle * i / n
+    local point = M.sideGrip(p, o)
+    curve.points[i] = point
+    if not best or point.total > best.total then best = point end
+  end
+  curve.best = best
+  return curve
+end
+
+-- Tightest steady turn (m) at a speed for a side grip (per unit load, so in g).
+function M.turnRadius(speed, sideG)
+  if sideG <= 0 then return math.huge end
+  return speed * speed / (M.gravity * sideG)
+end
+
+-- Climbing: on a slope the wheel load is the weight x cos(slope), and grip, rolling resistance
+-- and wheelspin push per unit of that load were the same as on flat ground (pickup on 10, 16
+-- and 31 degree slopes, hard ground and sand). So the steepest slope is atan(push per load
+-- - rolling resistance per load). tireRolling: the vehicle's own tire losses (pickup 0.016-0.021).
+M.tireRolling = 0.02
+M.climbSpeed = 1 -- m/s, a crawl
+M.climbSpin = 15 -- m/s of wheelspin for the spinning case (measured runs spun 11-20 m/s)
+
+local function slopeOf(share)
+  return math.deg(math.atan(math.max(share, 0)))
+end
+
+-- opts as for M.wheel (speed defaults to a crawl). Returns slope angles in degrees.
+function M.climb(p, opts)
+  local o = {}
+  for k, value in pairs(opts or {}) do o[k] = value end
+  o.speed = o.speed or M.climbSpeed
+  local rolling = M.tireRolling
+  local curve = M.spinCurve(p, o, 30, 30)
+  local weight = math.max(curve.points[0].weight, 1e-6)
+  local best = curve.best
+  local s = {}
+  for k, value in pairs(o) do s[k] = value end
+  s.spin = M.climbSpin
+  local spun = M.wheel(p, s)
+  -- Parked: static grip on the hard ground (brakes on, no motion, so no fluid force).
+  local o0 = {}
+  for k, value in pairs(o) do o0[k] = value end
+  o0.speed, o0.spin = 0, 0
+  local still = M.wheel(p, o0)
+  -- Ground grip alone (no fluid push): the lower limit in soft ground, where the fluid push
+  -- of a spinning tire in a shallow layer reads high (UTV at 0.1 m: 1.4 x measured).
+  local bestGrip = 0
+  for i = 0, curve.n do bestGrip = math.max(bestGrip, curve.points[i].grip + math.min(curve.points[i].fluidForce, 0)) end
+  return {
+    parked = slopeOf(still.peakGripG), parkedShare = still.peakGripG,
+    best = slopeOf(best.push / weight - rolling), bestShare = best.push / weight, bestSpin = best.spin,
+    bestGround = slopeOf(bestGrip / weight - rolling), bestGroundShare = bestGrip / weight,
+    spinning = slopeOf(spun.push / weight - rolling), spinningShare = spun.push / weight,
+    spinningGround = slopeOf((spun.grip + math.min(spun.fluidForce, 0)) / weight - rolling),
+    spinningGroundShare = (spun.grip + math.min(spun.fluidForce, 0)) / weight,
+    fluidPush = math.max(best.fluidForce, 0) > 0 or math.max(spun.fluidForce, 0) > 0,
+    rolling = rolling + math.max(-curve.points[0].fluidForce, 0) / weight
+  }
 end
 
 -- Key numbers for the summary tables.

@@ -358,6 +358,12 @@ check(select(2, behavior.floatDepth(behavior.params({defaultDepth = 0.1, fluidDe
 -- Wheel at speed.
 local hard = behavior.wheel(behavior.params({}), {speed = 20, load = 400})
 check(hard.sink == 0 and hard.drag == 0 and math.abs(hard.support - 400 * 9.81) < 1e-6, 'no fluid layer: no drag and the full weight is on the ground')
+-- Tire load sensitivity, measured on 7 tires and 3 vehicles (docs/hard-ground-grip-measurements.md).
+check(behavior.loadFactor('node', 5000) == 1, 'bare nodes have no load sensitivity')
+check(math.abs(behavior.loadFactor('tire', 0) - 1.38) < 1e-9, 'an unloaded tire grips at noLoadCoef')
+local lightTire, heavyTire = behavior.loadFactor('tire', 2207), behavior.loadFactor('tire', 8100)
+check(lightTire > 1.2 and lightTire < 1.3 and heavyTire > 0.9 and heavyTire < 1.0, 'light tires grip more, heavy ones less (UTV 1.28, heavy pickup 0.95)')
+check(math.abs(hard.grip - hard.mu * behavior.loadFactor('tire', hard.support) * hard.support) < 1e-6, 'wheel grip includes the tire factor for its load')
 local sand = behavior.params({defaultDepth = 0.1, fluidDensity = 25000, flowConsistencyIndex = 6700, flowBehaviorIndex = 0.25, dragAnisotropy = 0.5})
 local still, rolling = behavior.wheel(sand, {speed = 0, load = 400}), behavior.wheel(sand, {speed = 15, load = 400})
 check(still.drag == 0 and rolling.drag > 0, 'fluid drag on the wheel needs speed')
@@ -379,14 +385,6 @@ for _, load in ipairs({2423, 2804}) do
   stall = stall + rear.fluidForce
 end
 check(stall > 4031 * 0.85 and stall < 4031 * 1.15, 'spinning floating tires push like the measured UTV: ' .. stall)
-local flotation = behavior.parseTireSize('35x12.50R15')
-check(math.abs(flotation.diameter - 0.889) < 1e-9 and math.abs(flotation.width - 0.3175) < 1e-9 and math.abs(flotation.rim - 0.381) < 1e-9,
-  'flotation tire sizes are diameter x width R rim, in inches')
-local metric = behavior.parseTireSize('LT285/70R17')
-check(math.abs(metric.width - 0.285) < 1e-9 and math.abs(metric.diameter - (17 * 0.0254 + 2 * 0.285 * 0.7)) < 1e-9,
-  'metric tire sizes are width mm / sidewall % R rim inches')
-check(behavior.parseTireSize('27x9-14') and behavior.parseTireSize('225/45ZR18') and not behavior.parseTireSize('banana')
-  and not behavior.parseTireSize('15x12.5R17'), 'other common spellings parse; nonsense and rims bigger than the tire do not')
 local curve = behavior.spinCurve(deepSand, {speed = 3, load = 265, radius = 0.405, width = 0.195, rim = 0.205}, 30, 12)
 check(curve.best.push > 0 and curve.best.push >= curve.points[0].push and curve.points[0].push < 0,
   'rolling a floating wheel only drags; wheelspin pushes it forward')
@@ -406,17 +404,41 @@ check(sawWheel, 'graphs window draws the wheel-at-speed charts')
 local sawSpin = false
 for _, value in ipairs(drawnText) do if value == 'Wheelspin (km/h)' then sawSpin = true end end
 check(sawSpin, 'graphs window draws the push-by-wheelspin chart')
-local function drewPrefix(prefix)
-  for _, value in ipairs(drawnText) do if tostring(value):sub(1, #prefix) == prefix then return true end end
-  return false
+local sawCorner = false
+for _, value in ipairs(drawnText) do if value == 'Slip angle (deg)' then sawCorner = true end end
+check(sawCorner, 'graphs window draws the side-grip-by-slip-angle chart')
+
+-- Cornering and climbing, against the measured pickup and UTV (docs/cornering-climbing-measurements.md).
+local hardGround = behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 3, hydrodynamicFriction = 0})
+local flatGround = behavior.params({staticFrictionCoefficient = 0.6, slidingFrictionCoefficient = 0.6, stribeckVelocity = 3, hydrodynamicFriction = 0})
+local pickupTire = {load = 2178 / 4, radius = 0.37, width = 0.205, rim = 0.2, tire = 'road'}
+local function corner(p, opts, speed, angle)
+  local o = {speed = speed, angle = angle}
+  for k, v in pairs(opts) do o[k] = v end
+  return behavior.sideGrip(p, o).total
 end
-drawnText = {}
-frame(nil, {['Tire size'] = '35x12.50R15'})
-check(drewPrefix('88.9 cm tall, 31.'), 'tire size box sets the wheel from a flotation size')
-drawnText = {}
-frame(nil, {['Tire size'] = 'banana'})
-check(drewPrefix('Use a size like') and drewPrefix('88.9 cm tall') == false, 'a bad tire size is reported and the last size is kept')
-frame(nil, {['Tire size'] = '35x12.50R15'})
+local function near(value, measured, share) return math.abs(value / measured - 1) < share end
+check(near(corner(hardGround, pickupTire, 10, 2), 0.272, 0.05), 'side grip builds at the measured cornering stiffness')
+check(near(corner(hardGround, pickupTire, 10, 14), 0.834, 0.08), 'pickup peak side grip near the measured 0.83 g')
+check(near(corner(flatGround, pickupTire, 10, 20), 0.623, 0.05), 'a flat friction curve corners at friction x tire factor')
+check(corner(hardGround, pickupTire, 20, 14) < corner(hardGround, pickupTire, 10, 14), 'with static above sliding, the same slip angle grips less at speed')
+check(corner(behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 8}), pickupTire, 10, 20)
+  > corner(behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 1}), pickupTire, 10, 20),
+  'a higher Stribeck velocity keeps more cornering grip')
+local utvTire = {load = 900 / 4, radius = 0.405, width = 0.195, rim = 0.205, tire = 'offroad'}
+check(near(corner(hardGround, utvTire, 10, 2), 0.463, 0.1) and corner(hardGround, utvTire, 10, 2) > corner(hardGround, pickupTire, 10, 2),
+  'the soft UTV tire is stiffer in cornering, as measured')
+check(behavior.sideGrip(hardGround, {speed = 10, angle = 10}).fluid == 0, 'no fluid side force without a fluid layer')
+local sandCorner = behavior.sideGrip(behavior.params({staticFrictionCoefficient = 0.55, slidingFrictionCoefficient = 0.62, stribeckVelocity = 5,
+  hydrodynamicFriction = 0.01, defaultDepth = 0.08, fluidDensity = 4000, flowConsistencyIndex = 7000, flowBehaviorIndex = 0.15, dragAnisotropy = 0.6}),
+  {speed = 10, angle = 20, load = 2178 / 4, radius = 0.37, width = 0.205})
+check(sandCorner.fluid > 0 and sandCorner.fluid < 0.05, 'the fluid adds only a small side force (measured 0.02-0.03 g at 20 deg)')
+check(math.abs(behavior.turnRadius(10, 0.8) - 100 / (9.81 * 0.8)) < 1e-9, 'turn radius is v^2 / (g x side grip)')
+local hardClimb = behavior.climb(hardGround, {load = 2178 / 4, radius = 0.37, width = 0.205})
+check(math.abs(math.tan(math.rad(hardClimb.parked)) - hardClimb.parkedShare) < 1e-9 and hardClimb.parkedShare > 1,
+  'a braked vehicle holds where tan(slope) is below static grip x tire factor')
+check(near(hardClimb.spinningShare, 0.64, 0.08), 'wheelspin traction on hard ground matches the measured pickup (0.63-0.65)')
+check(hardClimb.best > hardClimb.spinning, 'grip control climbs steeper than spinning tires when sliding is below static')
 
 -- Display units follow the game's unit settings.
 local units = require('ge/extensions/groundmodelStudio/units')

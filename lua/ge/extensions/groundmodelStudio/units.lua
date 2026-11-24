@@ -30,6 +30,10 @@ local kinds = {
     if imperial() then return 'mph', 2.23693629 end
     return 'km/h', 3.6
   end,
+  length = function() -- m, shown as m or ft
+    if imperial() then return 'ft', 3.2808399 end
+    return 'm', 1
+  end,
   shortLength = function() -- m, shown as cm or in
     if imperial() then return 'in', 39.3700787 end
     return 'cm', 100
