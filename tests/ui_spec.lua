@@ -143,6 +143,7 @@ scenetree = {
 jsonEncodePretty = function() return '{}' end
 jsonDecode = function() return {} end
 local ui = dofile('lua/ge/extensions/editor/groundmodelStudio.lua')
+local pasteDialogTitle = 'Paste groundmodels'
 local function frame(buttons, values)
   actions, edits, displayed = {}, values or {}, {}
   for _, name in ipairs(buttons or {}) do actions[name] = true end
@@ -192,6 +193,48 @@ check(data().ROAD_NEW.strength == 1, 'base-game presets still load')
 frame({'Presets & maps', '##source', 'Base game (OEM)'})
 frame({'Level models'})
 data().DUNE_SAND = nil
+
+-- Paste JSON: groundmodel JSON from the clipboard becomes level drafts.
+local clipboard
+im.GetClipboardText = function() return clipboard and {text = clipboard} or nil end
+local plainDecode = jsonDecode
+local pasteDocs = {
+  doc = {DUNE = {defaultDepth = 0.2, aliases = {'dune_alias'}}, ROAD_NEW = {strength = 2}},
+  clash = {OTHER = {aliases = {'ROAD_NEW'}}},
+  single = {staticFrictionCoefficient = 0.7},
+  ['{"FRAG": {"strength": 3}}'] = {FRAG = {strength = 3}}
+}
+jsonDecode = function(value)
+  if not pasteDocs[value] then error('invalid JSON') end
+  return model.clone(pasteDocs[value])
+end
+frame({'Paste JSON...'})
+check(popup == nil, 'an empty clipboard opens no dialog')
+clipboard = 'not json'
+frame({'Paste JSON...'})
+check(popup == nil, 'invalid clipboard JSON opens no dialog')
+clipboard = 'doc'
+frame({'Paste JSON...', 'Add to draft'})
+check(data().DUNE and data().DUNE.defaultDepth == 0.2 and data().DUNE.aliases[1] == 'dune_alias', 'pasted file adds its models with aliases')
+check(data().ROAD_NEW_2 and data().ROAD_NEW_2.strength == 2 and data().ROAD_NEW.strength == 1, 'a pasted name already in the level gets a free name, not a replacement')
+clipboard = 'clash'
+frame({'Paste JSON...', 'Add to draft'})
+check(popup == pasteDialogTitle and data().OTHER == nil, 'an alias already used in the level blocks adding')
+frame({'Add to draft'}, {['Keep aliases'] = false})
+check(popup == nil and data().OTHER and #data().OTHER.aliases == 0, 'unticking Keep aliases adds it without aliases')
+clipboard = 'single'
+frame({'Paste JSON...'})
+frame({'Add to draft'}, {['##name'] = 'MY_ROCK'})
+check(data().MY_ROCK and data().MY_ROCK.staticFrictionCoefficient == 0.7 and not data().PASTED_SURFACE, 'one definition is added under the name entered')
+clipboard = '"FRAG": {"strength": 3}'
+frame({'Paste JSON...'})
+frame({'##include', 'Add to draft'}, {['##include'] = false})
+check(popup == pasteDialogTitle and data().FRAG == nil, 'nothing is added when every model is unticked')
+frame({'Cancel'})
+frame({'Paste JSON...', 'Add to draft'})
+check(data().FRAG and data().FRAG.strength == 3, 'copied "NAME": {...} entries are accepted')
+for _, name in ipairs({'DUNE', 'ROAD_NEW_2', 'OTHER', 'MY_ROCK', 'FRAG'}) do data()[name] = nil end
+jsonDecode, clipboard = plainDecode, nil
 
 data().LEGACY = {hydrodnamicFriction = 0.15, flowBehaviourIndex = 0.9}
 frame({'LEGACY *'})

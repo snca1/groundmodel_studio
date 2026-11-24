@@ -9,6 +9,7 @@ local graphs = require('ge/extensions/groundmodelStudio/graphs')
 local units = require('ge/extensions/groundmodelStudio/units')
 local windowName = 'groundmodelStudio'
 local builtInDialogName = 'Save built-in groundmodel as custom'
+local pasteDialogName = 'Paste groundmodels'
 local graphsWindowName = 'groundmodelStudioGraphs'
 local sessions = {}
 local session, selection, widgets
@@ -172,6 +173,73 @@ local function createDialog(source, base)
     name = im.ArrayChar(128, suggestedName(base)),
     file = defaultFile()
   })
+end
+-- Reads groundmodel JSON from the clipboard: a whole file's text, one model's
+-- definition, or "NAME": {...} entries copied out of a file.
+local function clipboardModels()
+  local ok, raw = pcall(function()
+    local text = im.GetClipboardText()
+    return text ~= nil and ffi.string(text) or ''
+  end)
+  if not ok or type(raw) ~= 'string' or raw:match('^%s*$') then
+    return nil, 'The clipboard is empty. Open the groundmodels JSON file in a text editor, copy its text, then click Paste JSON.'
+  end
+  local function decode(value)
+    local good, decoded = pcall(jsonDecode, value, 'clipboard')
+    return good and type(decoded) == 'table' and decoded or nil
+  end
+  local decoded = decode(raw) or decode('{' .. raw .. '}')
+  if not decoded then return nil, 'The clipboard does not hold valid groundmodel JSON. Copy the whole file, or whole "NAME": {...} entries.' end
+  return model.pastedModels(decoded)
+end
+local function pasteDialog()
+  local found, err = clipboardModels()
+  if not found then status(err, true); return end
+  local entries, used = {}, {}
+  for _, item in ipairs(found) do
+    -- Suggest a free name when the level already uses it (or another pasted model does).
+    -- An invalid name is left as is so the dialog explains what to change.
+    local name = item.name or 'PASTED_SURFACE'
+    if model.validateName(name) and (not nameAvailable(name) or used[name:upper()]) then
+      local base, suffix, candidate = name:sub(1, 27), 1, name
+      repeat suffix = suffix + 1; candidate = base .. '_' .. suffix
+      until suffix >= 999 or (nameAvailable(candidate) and not used[candidate:upper()])
+      if suffix < 999 then name = candidate end
+    end
+    used[name:upper()] = true
+    entries[#entries + 1] = {original = item.name, data = item.data, name = im.ArrayChar(128, name), include = im.BoolPtr(true)}
+  end
+  openDialog(pasteDialogName, {entries = entries, keepAliases = im.BoolPtr(true), file = defaultFile()})
+end
+-- Problems that block adding a pasted model, and warnings that do not.
+local function pasteChecks(entry, name, keepAliases, taken)
+  local problems, warnings = {}, {}
+  local ok, err = nameAvailable(name)
+  if not ok then problems[#problems + 1] = err end
+  if taken[name:upper()] then problems[#problems + 1] = 'Another pasted model uses ' .. name .. '.' end
+  taken[name:upper()] = true
+  if keepAliases then
+    for _, alias in ipairs(aliasesOf(entry.data)) do
+      if type(alias) == 'string' and alias:upper() ~= name:upper() then
+        local free = nameAvailable(alias)
+        if not free or taken[alias:upper()] then problems[#problems + 1] = 'Alias ' .. alias .. ' is already used. Untick Keep aliases or rename.' end
+        taken[alias:upper()] = true
+      end
+    end
+  end
+  for key in pairs(session.presets) do
+    if type(key) == 'string' and key:upper() == name:upper() then
+      warnings[#warnings + 1] = 'Overrides the base-game ' .. key .. ' in this level.'
+    end
+  end
+  local value = model.clone(entry.data)
+  if not keepAliases then value.aliases = {} end
+  -- Invalid values can be fixed in the draft afterwards; the name was checked above.
+  local _, nameReason = model.validateName(name)
+  for _, problem in ipairs(model.validateModel(name, value)) do
+    if problem ~= name .. ': ' .. tostring(nameReason) then warnings[#warnings + 1] = problem end
+  end
+  return problems, warnings
 end
 local function builtInDialog()
   local aliasesChanged = not model.equal(aliasesOf(selection.scratch), aliasesOf(selection.baseline))
@@ -648,6 +716,54 @@ local function drawDialog()
           close = true
         end
       end
+    elseif dialog.kind == pasteDialogName then
+      wrapped(#dialog.entries .. (#dialog.entries == 1 and ' groundmodel' or ' groundmodels') .. ' found on the clipboard. Choose which to add and their names.')
+      dialog.file = drawFileCombo('Add to', dialog.file)
+      im.Checkbox('Keep aliases', dialog.keepAliases)
+      tooltip('Aliases make other material names use a model. Untick to add the models without them.')
+      local taken, blocked, chosen = {}, false, 0
+      for index, entry in ipairs(dialog.entries) do
+        im.PushID1('paste_' .. index)
+        im.Separator()
+        im.Checkbox('##include', entry.include)
+        tooltip('Add this model.')
+        im.SameLine()
+        im.SetNextItemWidth(240)
+        im.InputText('##name', entry.name, im.ArraySize(entry.name))
+        local name = ffi.string(entry.name)
+        if entry.original and entry.original ~= name then
+          im.SameLine(); text('(was ' .. entry.original .. ')')
+        end
+        if entry.include[0] then
+          chosen = chosen + 1
+          local problems, warnings = pasteChecks(entry, name, dialog.keepAliases[0], taken)
+          for _, problem in ipairs(problems) do im.TextColored(im.ImVec4(1, 0.45, 0.35, 1), problem) end
+          for _, warning in ipairs(warnings) do im.TextColored(im.ImVec4(1, 0.75, 0.3, 1), warning) end
+          blocked = blocked or #problems > 0
+        end
+        im.PopID()
+      end
+      im.Separator()
+      local disabled = blocked or chosen == 0 or not dialog.file
+      if disabled then im.BeginDisabled() end
+      if im.Button('Add to draft') then
+        local first
+        for _, entry in ipairs(dialog.entries) do
+          if entry.include[0] then
+            local name = ffi.string(entry.name)
+            local value = model.clone(entry.data)
+            if not dialog.keepAliases[0] then value.aliases = {} end
+            dialog.file.data[name] = value
+            first = first or name
+          end
+        end
+        mode = 'level'
+        selectEntry(dialog.file, first, false)
+        status('Added ' .. chosen .. (chosen == 1 and ' groundmodel' or ' groundmodels') .. ' to ' .. dialog.file.path:match('[^/]+$')
+          .. '. Save & apply to write them, then assign them to terrain materials.')
+        close = true
+      end
+      if disabled then im.EndDisabled() end
     elseif dialog.kind == 'Delete groundmodel' then
       wrapped('Remove ' .. tostring(dialog.name) .. ' from this level file? Changes take effect when you save. Materials using this name may fall back to the base-game definition or DEFAULT.')
       if im.Button('Delete from draft') then dialog.file.data[dialog.name] = nil; clearSelection(); close = true end
@@ -725,6 +841,9 @@ local function onEditorGui()
     else
       text('Level: ' .. session.levelPath .. (storage.isDirty(session) and '   |   Unsaved changes' or ''))
       if im.Button('New model...') then createDialog(nil, 'NEW_SURFACE') end
+      im.SameLine()
+      if im.Button('Paste JSON...') then pasteDialog() end
+      tooltip('Add groundmodels from JSON on the clipboard. Open a groundModels JSON file in a text editor, copy all of its text (Ctrl+A, Ctrl+C), then click here. One model\'s definition or "NAME": {...} entries also work.')
       im.SameLine()
       if im.Button('Save & apply') then saveAll() end
       tooltip('Save changed level files with backups, then reload groundmodels and collision.')

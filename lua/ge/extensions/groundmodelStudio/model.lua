@@ -210,6 +210,27 @@ function M.validateModel(name, data)
   return errors
 end
 
+-- The groundmodels in pasted JSON: a whole groundModels document ({NAME: {...}})
+-- or one model's definition without a name (returned with name nil). Returns a
+-- list of {name, data} sorted by name, or nil and a reason.
+function M.pastedModels(decoded)
+  if type(decoded) ~= "table" or next(decoded) == nil then return nil, "No groundmodels found in the pasted JSON." end
+  for _, field in ipairs(M.fields) do
+    if decoded[field.key] ~= nil then return {{data = M.clone(decoded)}} end
+  end
+  for oldName in pairs(M.legacyNames) do
+    if decoded[oldName] ~= nil then return {{data = M.clone(decoded)}} end
+  end
+  local result = {}
+  for _, name in ipairs(M.sortedKeys(decoded)) do
+    if type(name) ~= "string" or type(decoded[name]) ~= "table" then
+      return nil, "Expected groundmodel names, each with an object of parameters, like a groundModels JSON file."
+    end
+    result[#result + 1] = {name = name, data = M.clone(decoded[name])}
+  end
+  return result
+end
+
 function M.validateDocument(data)
   if type(data) ~= "table" then return {"Ground models must be a JSON object."} end
   local errors, owners = {}, {}
