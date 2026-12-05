@@ -3,7 +3,7 @@
 -- Preserves drafts and avoids reloading the current level or other extensions.
 local name = 'editor_groundmodelStudio'
 local previous = extensions[name] and extensions[name].onSerialize()
-for _, module in ipairs({'model', 'storage', 'usage', 'behavior', 'graphs', 'terrain'}) do
+for _, module in ipairs({'model', 'storage', 'usage', 'behavior', 'graphs', 'terrain', 'units'}) do
   package.loaded['ge/extensions/groundmodelStudio/' .. module] = nil
 end
 extensions.reload(name)

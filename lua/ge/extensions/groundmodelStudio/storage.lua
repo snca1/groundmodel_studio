@@ -131,6 +131,38 @@ function M.load(levelPath)
   return session
 end
 
+-- Groundmodels defined by other installed levels: every level the game has
+-- mounted (base game, the user folder's levels and maps from active mods) with
+-- groundModels JSON files. Read only. Returns a list sorted by level name of
+-- {levelPath, name, files = {{path, data, level}}}, plus any read errors.
+function M.levelSources(exceptLevel)
+  local sources, errors, seen = {}, {}, {}
+  exceptLevel = normalizeLevel(exceptLevel)
+  local ok, dirs = pcall(function() return FS:findFiles('/levels/', '*', 0, false, true) end)
+  if not ok or type(dirs) ~= 'table' then return sources, {'Could not list the installed levels.'} end
+  for _, dir in ipairs(dirs) do
+    local name = tostring(dir):gsub('\\', '/'):gsub('/+$', ''):match('([^/]+)$')
+    local levelPath = name and normalizeLevel('/levels/' .. name .. '/')
+    if levelPath and not seen[levelPath:lower()] and levelPath:lower() ~= (exceptLevel or ''):lower() then
+      seen[levelPath:lower()] = true
+      local listed, paths = pcall(function() return FS:findFiles(levelPath .. 'groundModels/', '*.json', -1, true, false) end)
+      local files = {}
+      if listed and type(paths) == 'table' then
+        table.sort(paths, function(a, b) return a:lower() < b:lower() end)
+        for _, filePath in ipairs(paths) do
+          if filePath:sub(1, 1) ~= '/' then filePath = '/' .. filePath end
+          local data, _, err = readDocument(filePath)
+          if err then errors[#errors + 1] = err
+          elseif next(data) then files[#files + 1] = {path = filePath, data = data, level = name} end
+        end
+      end
+      if #files > 0 then sources[#sources + 1] = {levelPath = levelPath, name = name, files = files} end
+    end
+  end
+  table.sort(sources, function(a, b) return a.name:lower() < b.name:lower() end)
+  return sources, errors
+end
+
 function M.isDirty(session)
   for _, file in ipairs(session and session.files or {}) do
     if not model.equal(file.data, file.original) then return true end

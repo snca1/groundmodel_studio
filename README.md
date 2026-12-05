@@ -2,59 +2,76 @@
 
 A BeamNG World Editor extension for creating and managing the current level's groundmodels.
 
-## Install and open
+## Install
 
-1. Build the ZIP with `tools/package.ps1`, or use `dist/groundmodel_studio.zip`.
-2. Open the BeamNG launcher → **Manage User Folder** → **Open in Explorer**.
-3. Copy `groundmodel_studio.zip` into that user folder's `mods` directory. Keep the ZIP intact.
-4. Restart BeamNG if it was running, load a level, press **F11**, and choose **Window → Groundmodel Studio**.
+1. Download `groundmodel_studio.zip` from the [latest release](https://github.com/snca1/groundmodel_studio/releases/latest).
+2. Open your BeamNG user folder's `mods` directory (BeamNG launcher → **Manage User Folder** → **Open in Explorer** → `mods`).
+3. Drop `groundmodel_studio.zip` into `mods` as it is. Do not unzip it.
+4. Restart BeamNG if it was running. The tool is in the World Editor (**F11**) under **Window → Groundmodel Studio**.
 
-The extension uses the editor's normal automatic discovery. It has no dependency on BeamMCP or other mods. Its APIs and parameter schema were checked against BeamNG.drive **0.40.4**.
+To update, replace the old `groundmodel_studio.zip` with the new one. The mod has no dependency on other mods and was checked against BeamNG.drive **0.40.4**.
 
-## Use
+## Features
 
-- **Level models** lists definitions from the current level's `groundModels` JSON files under **Custom**. Create, duplicate, rename, delete, or edit a definition.
-- Below them, **(Built-in) used by this level** lists base-game (OEM) groundmodels that the level references without overriding. Built-in names are shown in parentheses, e.g. `(ASPHALT)`. Entries show `[N uses]`; hover for the terrain materials and level materials that use them. **Used in level only** hides unused models, and **Rescan** refreshes after changing materials. References come from all terrain materials plus materials defined inside the level folder. Names with no definition appear under **Referenced but not defined**.
-- A built-in model can be edited, but the first change opens a dialog to save it as a separate custom groundmodel with a name you enter. **Discard change** leaves the built-in model untouched. Giving the copy the built-in name overrides it for the whole level. Any other name requires assigning it to the terrain materials.
-- **Base presets** reads the installed `/art/groundmodels.json`. Select a preset to inspect it, then **Copy preset to level** to use it as a starting point. Copies omit the original aliases so they do not take over other surfaces.
-- **Load preset values** replaces an existing model's parameters while keeping its name and aliases.
-- Edit all 15 supported attributes: friction, Stribeck velocity, strength, roughness, depth, skid marks, collision/particle type, density, flow consistency and behavior, drag anisotropy, shear strength, and aliases. Hover a field for what it does, what raising or lowering it changes, its JSON name and its engine default.
-- **Behavior graphs** opens a second window for the selected model, including unsaved edits. It has three tabs, and every chart can be compared with any level or built-in model (default `(ASPHALT)`):
-  - **Friction:** friction against slip speed for a chosen contact (typical tire, exponent-2 tire, or bare node), with static/sliding levels and Stribeck markers, plus peak and sliding grip bars and a summary table.
-  - **Soft ground:** fluid drag stress against speed (moving down or sideways, and moving up with drag anisotropy), a depth cross-section showing the hard ground, a tire for scale and where a body of a chosen load floats, and a drag-anisotropy meter.
-  - **Wheel at speed:** a speed slider (with wheel load, slip, tire size and tire type) for one tire rolling through the ground. It shows the wheel in side view with the forces on it, a verdict (rolls through, bogs down or floats), and a table of everything speed changes, with the change from standing still and a plain-language explanation: how deep the wheel sits, fluid drag and the power to overcome it, lift, buoyancy, weight left on the hard ground, slip, grip and grip left after drag. Charts show drag, grip, lift and sinkage across speeds.
-  - **All values:** a side-by-side table with percentage differences.
+### Level groundmodels
 
-  Hover a chart to read exact values. The curves use formulas fitted to in-game measurements in BeamNG.drive 0.40.4; see [docs/physics-measurements.md](docs/physics-measurements.md). Friction follows a Stribeck transition whose speed and sharpness come from the tire's `stribeckVelMult` and `stribeckExponent`. The fluid acts only on vehicle surfaces when the depth is above 0: drag is consistency × speed^n, density sets buoyancy, and shear strength had no measurable effect. Tire load sensitivity and vehicle setup are not included.
-- **Rename** can retain the old name as an alias. Names and aliases are case insensitive and limited to 31 characters.
-- **Advanced: complete JSON definition** allows direct editing and preserves additional attributes already present in files. Click **Use JSON in draft** before saving JSON edits.
-- **Save & apply** validates and writes the changed groundmodel files, then reloads groundmodels and collision. **Reload from disk** can discard drafts after confirmation.
+- Lists the groundmodels defined in the current level's `groundModels` JSON files, with create, duplicate, rename, delete and edit.
+- Shows the base-game (OEM) groundmodels the level uses without overriding them, such as `(ASPHALT)`, and names that are referenced but defined nowhere.
+- Counts how often each model is used and lists the terrain materials and level materials that use it. Unused models can be hidden.
+- Editing a built-in model saves it as a separate custom groundmodel under a name you choose, so the base game is never changed. Giving the copy the built-in name overrides that model for the whole level.
 
-- **Assign to terrain materials** (on every selected model) lists the level's terrain materials with the groundmodel each uses now. **Assign** sets that terrain material's Ground Model to the selected model, the same way the Terrain Material Library does. The change applies immediately and reloads collision. **Ctrl+Z** undoes it, and it is saved to the level's terrain material file when you save the level (**Ctrl+S**). Save & apply new models first so the physics can find them.
+### Presets, other maps and JSON
 
-Creating a model does not reassign anything by itself. Object materials (`groundType`) are still assigned in the Material Editor.
+- Browses the base game's presets and the groundmodels of every other installed level, including maps from active mods, read only and grouped by file.
+- Copies any of them into this level as a starting point, without their aliases, so they do not take over other surfaces. Nothing is written to the source level.
+- **Load preset values** gives an existing model a preset's or another map's parameters while keeping its name and aliases.
+- **Paste JSON** imports groundmodels from text on the clipboard: a whole groundModels file, a single definition, or `"NAME": {...}` entries. Each model can be picked and renamed before it is added, names that are already taken get a free name such as `SAND_2`, and invalid values are flagged so they can be fixed in the draft.
+
+### Editing
+
+- All 15 supported attributes: friction, Stribeck velocity, strength, roughness, depth, skid marks, collision and particle type, density, flow consistency and behavior, drag anisotropy, shear strength and aliases.
+- Every field has a tooltip with what it does, what raising or lowering it changes, its JSON name and its engine default.
+- Renaming can keep the old name as an alias. Names and aliases are case insensitive and up to 31 characters.
+- A full JSON editor for each model keeps any extra attributes already in the file.
+- Changes stay drafts until **Save & apply**, which validates and writes the changed files, then reloads groundmodels and collision. Drafts survive closing the window for the rest of the session.
+
+### Terrain material assignment
+
+- Lists the level's terrain materials with the groundmodel each uses and assigns the selected model to any of them, the same way the Terrain Material Library does.
+- Assignments apply immediately, can be undone with **Ctrl+Z**, and are saved with the level.
+- Object materials (`groundType`) are still assigned in the Material Editor.
+
+### Behavior graphs
+
+A second window shows how the selected model behaves, including unsaved edits. Every chart can be compared with any level, built-in or other map's model.
+
+- **Friction:** grip against slip speed for a typical tire, an exponent-2 tire or a bare node, with static and sliding levels, Stribeck markers, a real tire at a chosen load (tire load sensitivity), peak and sliding grip bars and a summary table.
+- **Soft ground:** fluid drag against speed in each direction, including drag anisotropy, and a depth cross-section with the hard ground, a tire for scale and where a body of a chosen load floats.
+- **Wheel at speed:** a single tire moving through the ground, with speed, wheel load, wheelspin, tire size, rim size and tire type. It shows the wheel with the forces on it, a verdict (rolls through, bogs down, or floats and moves only by wheelspin), and how deep it sits, fluid drag or push and the power it takes, lift, buoyancy, ground grip and total push, each with a plain-language explanation and the change from standing still. Charts show push against wheelspin and fluid force, grip, lift and sinkage across speeds.
+- **Corners & slopes:** side grip against slip angle and across speeds for road/truck or soft off-road tires, the tightest steady turn, and the steepest slope a vehicle can park on, climb at the best wheelspin, or climb on spinning wheels.
+- **All values:** a side-by-side table with percentage differences.
+
+Charts, sliders and readouts follow the game's unit settings (**Options → User interface → Units**). Parameter fields stay in the engine units saved in the JSON files, with your units shown beside Stribeck velocity, default depth and fluid density.
+
+The curves use formulas fitted to in-game measurements in BeamNG.drive 0.40.4; see [docs/physics-measurements.md](docs/physics-measurements.md), [docs/fluid-traction-measurements.md](docs/fluid-traction-measurements.md), [docs/hard-ground-grip-measurements.md](docs/hard-ground-grip-measurements.md) and [docs/cornering-climbing-measurements.md](docs/cornering-climbing-measurements.md). Friction follows a Stribeck transition whose speed and sharpness come from the tire's `stribeckVelMult` and `stribeckExponent`. The fluid acts only on vehicle surfaces when the depth is above 0: drag is consistency × speed^n against each surface's full motion (so a spinning tire pushes through the fluid even when it floats and has no ground grip), density sets buoyancy, and shear strength had no measurable effect. Real tires follow the friction curve at their slip speed (braking or spinning) times a load-sensitivity factor; tire size and width made no difference on hard ground. Cornering grip builds with slip angle at the tire's cornering stiffness and then follows the friction curve at the tread's sideways slip speed (about 0.9 × speed × sin(slip angle)), with load transfer to the outside tires. On a slope everything scales with the weight × cos(slope). Other vehicle setup, such as differentials, gearing and suspension, is not included.
 
 ## Files and saving
 
-New models default to:
+New models are saved to:
 
 ```text
 levels/<current-level>/groundModels/groundmodelStudio.json
 ```
 
-Levels edited before the rename to Groundmodel Studio keep using their existing `groundModelsEditor.json`.
+Models can also go into any existing groundmodel file of the level. Levels edited before the rename to Groundmodel Studio keep using their existing `groundModelsEditor.json`.
 
-You can also add them to an existing level groundmodel file. Edits remain drafts until **Save & apply**; saving the world through the editor is separate. Closing the window retains drafts in the current session, but save before exiting the game.
+- Writes go through BeamNG's user filesystem. Editing a mounted level file creates a user-folder override; the game installation and base preset file are never changed.
+- Before replacing a JSON file, the previous version is kept as `<filename>.json.bak`, which the groundmodel loader ignores.
+- Files changed outside the tool are reported as conflicts instead of being overwritten.
+- Deleting a model removes it from its file on save. If it overrode a base preset, the base definition becomes active again.
+- Saved groundmodels are plain level files: a level shared with its `groundModels/*.json` files works without this mod.
 
-Writes go through BeamNG's user filesystem. Editing a mounted level file creates a user-folder override; the game installation and base preset file are left intact. A model with the same name as a base model overrides it for this level.
-
-Before replacing an existing JSON file, the tool writes its previous contents to `<filename>.json.bak`. Each save replaces that backup with the immediately preceding version. Backup files are ignored by the groundmodel loader. The tool checks for outside file changes and reports conflicts instead of silently replacing them.
-
-Deleting a model changes its definition file when saved. Update materials using that model or retain a suitable alias. If the removed model overrode a base preset, the base definition becomes active again.
-
-When sharing a level, include the edited `levels/<level>/groundModels/*.json` files in the level mod. The editor extension itself is not required to use saved groundmodels. Do not include backups in a release.
-
-## Build and tests
+## Build from source
 
 From this repository in PowerShell:
 
@@ -62,7 +79,7 @@ From this repository in PowerShell:
 ./tools/package.ps1
 ```
 
-The script creates and verifies `dist/groundmodel_studio.zip`. Only the `lua/` source tree is packaged, using forward slashes in ZIP entry names.
+The script creates and verifies `dist/groundmodel_studio.zip`, which packages only the `lua/` source tree.
 
 The tests in `tests/` cover model validation, persistence with an isolated mock filesystem, and editor workflows. Run with Python 3.10+ and the `lupa` LuaJIT binding:
 
@@ -70,7 +87,5 @@ The tests in `tests/` cover model validation, persistence with an isolated mock 
 python -m pip install --target .test-deps lupa
 python tools/test.py
 ```
-
-These tests complement an in-game check of the Window menu, parameter controls, save/reload behavior, and console log.
 
 API references: [custom editor windows](https://documentation.beamng.com/world_editor/api_reference/custom_user_tools/) and [level groundmodels](https://documentation.beamng.com/modding/levels/level_formats/groundmodels/).

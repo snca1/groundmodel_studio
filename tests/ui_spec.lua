@@ -22,6 +22,8 @@ end
 -- Drawing stubs record what the graphs window draws.
 local drawnText, hover = {}, false
 im.ImDrawList_AddText1 = function(_, _, _, value) drawnText[#drawnText + 1] = value end
+im.TextUnformatted = function(value) drawnText[#drawnText + 1] = value end
+im.TextColored = function(_, value) drawnText[#drawnText + 1] = value end
 im.FloatPtr = function(value) return {[0] = value} end
 im.GetColorU322 = function() return 0 end
 im.GetColorU321 = function() return 0 end
@@ -89,7 +91,13 @@ package.loaded['ge/extensions/groundmodelStudio/storage'] = {
     for _, file in ipairs(session.files) do file.original = model.clone(file.data) end
     return true, 'Saved.'
   end,
-  reload = function() return true, 'Reloaded.' end
+  reload = function() return true, 'Reloaded.' end,
+  -- Another installed level (for example a mod map) with its own groundmodels.
+  levelSources = function(except)
+    if except == '/levels/glamis/' then return {}, {} end
+    return {{levelPath = '/levels/glamis/', name = 'glamis', files = {{path = '/levels/glamis/groundmodels/groundmodels.json',
+      level = 'glamis', data = {DUNE_SAND = {defaultDepth = 0.3, aliases = {'sand'}}, ASPHALT = {strength = 0.5}}}}}}, {}
+  end
 }
 editor = {
   registerWindow = function(name) registered = registered or name end,
@@ -135,6 +143,7 @@ scenetree = {
 jsonEncodePretty = function() return '{}' end
 jsonDecode = function() return {} end
 local ui = dofile('lua/ge/extensions/editor/groundmodelStudio.lua')
+local pasteDialogTitle = 'Paste groundmodels'
 local function frame(buttons, values)
   actions, edits, displayed = {}, values or {}, {}
   for _, name in ipairs(buttons or {}) do actions[name] = true end
@@ -158,12 +167,74 @@ check(data().NEW_SURFACE.staticFrictionCoefficient == 0.42 and data().NEW_SURFAC
 frame({'Save & apply'})
 check(saves == 1, 'save action calls storage')
 
-frame({'Base presets', 'ASPHALT'})
+frame({'Presets & maps', 'ASPHALT'})
 frame({'Copy preset to level...', 'Create draft'})
 check(data().ASPHALT_CUSTOM and #data().ASPHALT_CUSTOM.aliases == 0, 'preset copy has independent name and aliases')
 check(ui.onSerialize().sessions[activeLevel].presets.ASPHALT.aliases[1] == 'concrete', 'preset source remains intact')
 frame({'Rename...', 'Rename in draft'}, {Name = 'ROAD_NEW'})
 check(not data().ASPHALT_CUSTOM and data().ROAD_NEW.aliases[1] == 'ASPHALT_CUSTOM', 'rename preserves old name as alias')
+
+-- Groundmodels from other installed levels (mod maps, user-folder levels).
+frame({'Presets & maps', '##source', 'glamis (2)'})
+frame({'DUNE_SAND'})
+check(displayed['Default depth (m)'] == 0.3, 'map model values are shown')
+frame({'Copy to this level...', 'Create draft'})
+check(data().DUNE_SAND and data().DUNE_SAND.defaultDepth == 0.3, 'map model copies into the level under its own name')
+check(#data().DUNE_SAND.aliases == 0, 'map model copy omits the map aliases')
+frame({'Presets & maps', 'DUNE_SAND'})
+frame({'Copy to this level...', 'Create draft'})
+check(data().DUNE_SAND_2 and data().DUNE_SAND.defaultDepth == 0.3, 'a second copy gets a free name')
+data().DUNE_SAND_2 = nil
+frame({'Level models', 'ROAD_NEW *'})
+frame({'Load preset values', '  ASPHALT', 'Replace in draft'})
+check(data().ROAD_NEW.strength == 0.5 and data().ROAD_NEW.aliases[1] == 'ASPHALT_CUSTOM', 'load values from a map model keeps name and aliases')
+frame({'Load preset values', 'ASPHALT', 'Replace in draft'})
+check(data().ROAD_NEW.strength == 1, 'base-game presets still load')
+frame({'Presets & maps', '##source', 'Base game (OEM)'})
+frame({'Level models'})
+data().DUNE_SAND = nil
+
+-- Paste JSON: groundmodel JSON from the clipboard becomes level drafts.
+local clipboard
+im.GetClipboardText = function() return clipboard and {text = clipboard} or nil end
+local plainDecode = jsonDecode
+local pasteDocs = {
+  doc = {DUNE = {defaultDepth = 0.2, aliases = {'dune_alias'}}, ROAD_NEW = {strength = 2}},
+  clash = {OTHER = {aliases = {'ROAD_NEW'}}},
+  single = {staticFrictionCoefficient = 0.7},
+  ['{"FRAG": {"strength": 3}}'] = {FRAG = {strength = 3}}
+}
+jsonDecode = function(value)
+  if not pasteDocs[value] then error('invalid JSON') end
+  return model.clone(pasteDocs[value])
+end
+frame({'Paste JSON...'})
+check(popup == nil, 'an empty clipboard opens no dialog')
+clipboard = 'not json'
+frame({'Paste JSON...'})
+check(popup == nil, 'invalid clipboard JSON opens no dialog')
+clipboard = 'doc'
+frame({'Paste JSON...', 'Add to draft'})
+check(data().DUNE and data().DUNE.defaultDepth == 0.2 and data().DUNE.aliases[1] == 'dune_alias', 'pasted file adds its models with aliases')
+check(data().ROAD_NEW_2 and data().ROAD_NEW_2.strength == 2 and data().ROAD_NEW.strength == 1, 'a pasted name already in the level gets a free name, not a replacement')
+clipboard = 'clash'
+frame({'Paste JSON...', 'Add to draft'})
+check(popup == pasteDialogTitle and data().OTHER == nil, 'an alias already used in the level blocks adding')
+frame({'Add to draft'}, {['Keep aliases'] = false})
+check(popup == nil and data().OTHER and #data().OTHER.aliases == 0, 'unticking Keep aliases adds it without aliases')
+clipboard = 'single'
+frame({'Paste JSON...'})
+frame({'Add to draft'}, {['##name'] = 'MY_ROCK'})
+check(data().MY_ROCK and data().MY_ROCK.staticFrictionCoefficient == 0.7 and not data().PASTED_SURFACE, 'one definition is added under the name entered')
+clipboard = '"FRAG": {"strength": 3}'
+frame({'Paste JSON...'})
+frame({'##include', 'Add to draft'}, {['##include'] = false})
+check(popup == pasteDialogTitle and data().FRAG == nil, 'nothing is added when every model is unticked')
+frame({'Cancel'})
+frame({'Paste JSON...', 'Add to draft'})
+check(data().FRAG and data().FRAG.strength == 3, 'copied "NAME": {...} entries are accepted')
+for _, name in ipairs({'DUNE', 'ROAD_NEW_2', 'OTHER', 'MY_ROCK', 'FRAG'}) do data()[name] = nil end
+jsonDecode, clipboard = plainDecode, nil
 
 data().LEGACY = {hydrodnamicFriction = 0.15, flowBehaviourIndex = 0.9}
 frame({'LEGACY *'})
@@ -271,6 +342,14 @@ check(behavior.dragStress(behavior.params({defaultDepth = 0}), 3) == 0, 'no flui
 local fluid = behavior.params({defaultDepth = 0.5, flowConsistencyIndex = 1000, flowBehaviorIndex = 1, dragAnisotropy = 0.5})
 check(math.abs(behavior.dragStress(fluid, 0.5) - 500) < 1e-9, 'drag stress is K * v^n')
 check(math.abs(behavior.dragStress(fluid, 0.5, 'up') - 250) < 1e-9, 'upward drag is reduced by drag anisotropy')
+check(math.abs(behavior.dragStress(fluid, 0.5, math.sqrt(0.5)) - 500 * (1 - 0.5 * math.sqrt(0.5))) < 1e-9,
+  'anisotropy scales with the upward share of the motion')
+-- Measured on plate probes (docs/fluid-traction-measurements.md): drag acts against the
+-- full velocity, also for a surface sliding along its own plane.
+local slideX, slideZ = behavior.surfaceForce(fluid, 1, 0, 0.3)
+check(math.abs(slideX + 300) < 1e-9 and slideZ == 0, 'a plate sliding along itself gets K * v^n * area of drag (measured 301 N)')
+local upX, upZ = behavior.surfaceForce(behavior.params({defaultDepth = 1.5, flowConsistencyIndex = 1000, flowBehaviorIndex = 1, dragAnisotropy = 1}), 0.3, 0.3, 1)
+check(math.abs(upX + 87.9) < 0.5 and math.abs(upZ + 87.9) < 0.5, '45 degrees up with anisotropy 1: both force parts drop to 29% (measured 87 N)')
 check(behavior.dragStress(behavior.params({defaultDepth = 0.5, flowBehaviorIndex = 1.5}), 4) > behavior.dragStress(behavior.params({defaultDepth = 0.5, flowBehaviorIndex = 0.5}), 4),
   'higher flow behavior index gives more drag at speed')
 local floatDepth, grounded = behavior.floatDepth(behavior.params({defaultDepth = 0.5, fluidDensity = 1000}), 80)
@@ -279,6 +358,12 @@ check(select(2, behavior.floatDepth(behavior.params({defaultDepth = 0.1, fluidDe
 -- Wheel at speed.
 local hard = behavior.wheel(behavior.params({}), {speed = 20, load = 400})
 check(hard.sink == 0 and hard.drag == 0 and math.abs(hard.support - 400 * 9.81) < 1e-6, 'no fluid layer: no drag and the full weight is on the ground')
+-- Tire load sensitivity, measured on 7 tires and 3 vehicles (docs/hard-ground-grip-measurements.md).
+check(behavior.loadFactor('node', 5000) == 1, 'bare nodes have no load sensitivity')
+check(math.abs(behavior.loadFactor('tire', 0) - 1.38) < 1e-9, 'an unloaded tire grips at noLoadCoef')
+local lightTire, heavyTire = behavior.loadFactor('tire', 2207), behavior.loadFactor('tire', 8100)
+check(lightTire > 1.2 and lightTire < 1.3 and heavyTire > 0.9 and heavyTire < 1.0, 'light tires grip more, heavy ones less (UTV 1.28, heavy pickup 0.95)')
+check(math.abs(hard.grip - hard.mu * behavior.loadFactor('tire', hard.support) * hard.support) < 1e-6, 'wheel grip includes the tire factor for its load')
 local sand = behavior.params({defaultDepth = 0.1, fluidDensity = 25000, flowConsistencyIndex = 6700, flowBehaviorIndex = 0.25, dragAnisotropy = 0.5})
 local still, rolling = behavior.wheel(sand, {speed = 0, load = 400}), behavior.wheel(sand, {speed = 15, load = 400})
 check(still.drag == 0 and rolling.drag > 0, 'fluid drag on the wheel needs speed')
@@ -287,8 +372,22 @@ check(still.onGround and math.abs(still.sink - 0.1) < 1e-9 and still.buoyancy > 
 local evenWheel = behavior.wheel(behavior.params({defaultDepth = 0.1, fluidDensity = 25000, flowConsistencyIndex = 6700, dragAnisotropy = 0}), {speed = 15, load = 400})
 check(math.abs(evenWheel.lift) < 1e-6, 'no anisotropy: front and rear drag cancel vertically')
 local float = behavior.wheel(behavior.params({defaultDepth = 1, fluidDensity = 25000}), {speed = 5, load = 200})
-check(float.floating and float.support == 0 and float.grip == 0 and float.sink < 1, 'a light wheel in deep dense fluid floats with no grip')
-check(behavior.wheel(sand, {speed = 15, load = 400, slip = 0.5}).slipSpeed == 7.5, 'slip setting is a share of the speed')
+check(float.floating and float.support == 0 and float.grip == 0 and float.sink < 1, 'a light wheel in deep dense fluid floats with no ground grip')
+local spun = behavior.wheel(sand, {speed = 15, load = 400, spin = 7.5})
+check(spun.slipSpeed == 7.5 and spun.surfaceSpeed == 22.5, 'wheelspin is the tread speed over the ground speed')
+-- Measured: UTV floating at depth 0.3, ground friction 0, held still at full throttle,
+-- rear tires spinning at 19.1 m/s: 4031 N of thrust from the fluid alone.
+local deepSand = behavior.params({defaultDepth = 0.3, fluidDensity = 25000, flowConsistencyIndex = 6700, flowBehaviorIndex = 0.25, dragAnisotropy = 0.5})
+local stall = 0
+for _, load in ipairs({2423, 2804}) do
+  local rear = behavior.wheel(deepSand, {speed = 0, spin = 19.1, load = load / 9.81, radius = 0.405, width = 0.195, rim = 0.205})
+  check(rear.floating and rear.grip == 0 and rear.thrust > 0, 'a floating spinning tire has no ground grip but pushes on the fluid')
+  stall = stall + rear.fluidForce
+end
+check(stall > 4031 * 0.85 and stall < 4031 * 1.15, 'spinning floating tires push like the measured UTV: ' .. stall)
+local curve = behavior.spinCurve(deepSand, {speed = 3, load = 265, radius = 0.405, width = 0.195, rim = 0.205}, 30, 12)
+check(curve.best.push > 0 and curve.best.push >= curve.points[0].push and curve.points[0].push < 0,
+  'rolling a floating wheel only drags; wheelspin pushes it forward')
 check(behavior.params({hydrodnamicFriction = 0.2}).hydrodynamicFriction == 0.2, 'graphs use the legacy friction spelling like the engine')
 check(behavior.summary(behavior.params({defaultDepth = 0})).fluidActive == false, 'zero depth reports no fluid layer')
 
@@ -297,11 +396,68 @@ frame({'Behavior graphs', 'ROAD_GRIP *'}, {['Used in level only'] = false})
 frame()
 check(shown == 'groundmodelStudioGraphs', 'toolbar opens the behavior graphs window')
 local sawAxis = false
-for _, value in ipairs(drawnText) do if value == 'Slip speed (m/s)' then sawAxis = true end end
-check(sawAxis, 'graphs window draws the friction chart for the selection')
+for _, value in ipairs(drawnText) do if value == 'Slip speed (km/h)' then sawAxis = true end end
+check(sawAxis, 'graphs window draws the friction chart for the selection, in metric display units by default')
 local sawWheel = false
 for _, value in ipairs(drawnText) do if value == 'Speed (km/h)' then sawWheel = true end end
 check(sawWheel, 'graphs window draws the wheel-at-speed charts')
+local sawSpin = false
+for _, value in ipairs(drawnText) do if value == 'Wheelspin (km/h)' then sawSpin = true end end
+check(sawSpin, 'graphs window draws the push-by-wheelspin chart')
+local sawCorner = false
+for _, value in ipairs(drawnText) do if value == 'Slip angle (deg)' then sawCorner = true end end
+check(sawCorner, 'graphs window draws the side-grip-by-slip-angle chart')
+
+-- Cornering and climbing, against the measured pickup and UTV (docs/cornering-climbing-measurements.md).
+local hardGround = behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 3, hydrodynamicFriction = 0})
+local flatGround = behavior.params({staticFrictionCoefficient = 0.6, slidingFrictionCoefficient = 0.6, stribeckVelocity = 3, hydrodynamicFriction = 0})
+local pickupTire = {load = 2178 / 4, radius = 0.37, width = 0.205, rim = 0.2, tire = 'road'}
+local function corner(p, opts, speed, angle)
+  local o = {speed = speed, angle = angle}
+  for k, v in pairs(opts) do o[k] = v end
+  return behavior.sideGrip(p, o).total
+end
+local function near(value, measured, share) return math.abs(value / measured - 1) < share end
+check(near(corner(hardGround, pickupTire, 10, 2), 0.272, 0.05), 'side grip builds at the measured cornering stiffness')
+check(near(corner(hardGround, pickupTire, 10, 14), 0.834, 0.08), 'pickup peak side grip near the measured 0.83 g')
+check(near(corner(flatGround, pickupTire, 10, 20), 0.623, 0.05), 'a flat friction curve corners at friction x tire factor')
+check(corner(hardGround, pickupTire, 20, 14) < corner(hardGround, pickupTire, 10, 14), 'with static above sliding, the same slip angle grips less at speed')
+check(corner(behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 8}), pickupTire, 10, 20)
+  > corner(behavior.params({staticFrictionCoefficient = 1, slidingFrictionCoefficient = 0.6, stribeckVelocity = 1}), pickupTire, 10, 20),
+  'a higher Stribeck velocity keeps more cornering grip')
+local utvTire = {load = 900 / 4, radius = 0.405, width = 0.195, rim = 0.205, tire = 'offroad'}
+check(near(corner(hardGround, utvTire, 10, 2), 0.463, 0.1) and corner(hardGround, utvTire, 10, 2) > corner(hardGround, pickupTire, 10, 2),
+  'the soft UTV tire is stiffer in cornering, as measured')
+check(behavior.sideGrip(hardGround, {speed = 10, angle = 10}).fluid == 0, 'no fluid side force without a fluid layer')
+local sandCorner = behavior.sideGrip(behavior.params({staticFrictionCoefficient = 0.55, slidingFrictionCoefficient = 0.62, stribeckVelocity = 5,
+  hydrodynamicFriction = 0.01, defaultDepth = 0.08, fluidDensity = 4000, flowConsistencyIndex = 7000, flowBehaviorIndex = 0.15, dragAnisotropy = 0.6}),
+  {speed = 10, angle = 20, load = 2178 / 4, radius = 0.37, width = 0.205})
+check(sandCorner.fluid > 0 and sandCorner.fluid < 0.05, 'the fluid adds only a small side force (measured 0.02-0.03 g at 20 deg)')
+check(math.abs(behavior.turnRadius(10, 0.8) - 100 / (9.81 * 0.8)) < 1e-9, 'turn radius is v^2 / (g x side grip)')
+local hardClimb = behavior.climb(hardGround, {load = 2178 / 4, radius = 0.37, width = 0.205})
+check(math.abs(math.tan(math.rad(hardClimb.parked)) - hardClimb.parkedShare) < 1e-9 and hardClimb.parkedShare > 1,
+  'a braked vehicle holds where tan(slope) is below static grip x tire factor')
+check(near(hardClimb.spinningShare, 0.64, 0.08), 'wheelspin traction on hard ground matches the measured pickup (0.63-0.65)')
+check(hardClimb.best > hardClimb.spinning, 'grip control climbs steeper than spinning tires when sliding is below static')
+
+-- Display units follow the game's unit settings.
+local units = require('ge/extensions/groundmodelStudio/units')
+check(units.label('speed') == 'km/h' and math.abs(units.value('speed', 10) - 36) < 1e-9, 'metric speed is km/h')
+check(units.label('force') == 'N' and units.label('shortLength') == 'cm' and units.label('mass') == 'kg', 'metric defaults')
+units.override = {uiUnitLength = 'imperial', uiUnitWeight = 'lb', uiUnitPower = 'hp', uiUnitPressure = 'psi'}
+check(units.label('speed') == 'mph' and math.abs(units.value('speed', 10) - 22.369) < 1e-3, 'imperial speed is mph')
+check(math.abs(units.value('shortLength', 0.0254) - 1) < 1e-6 and units.label('shortLength') == 'in', 'imperial short lengths are inches')
+check(math.abs(units.value('mass', 1) - 2.20462) < 1e-4 and math.abs(units.value('force', 4.44822) - 1) < 1e-4, 'pounds and pound-force')
+check(math.abs(units.value('power', 745.699872) - 1) < 1e-9 and math.abs(units.value('pressure', 6894.75729) - 1) < 1e-9, 'hp and psi')
+check(math.abs(units.toSI('speed', units.value('speed', 13.7)) - 13.7) < 1e-9, 'display conversion round-trips')
+drawnText = {}
+frame()
+local function drewUnit(value) for _, item in ipairs(drawnText) do if item == value then return true end end return false end
+check(drewUnit('Slip speed (mph)') and drewUnit('Speed (mph)') and drewUnit('Force on the wheel (lbf)'), 'graphs redraw in imperial units')
+check(displayed['Stribeck velocity (m/s)'] ~= nil, 'parameter inputs stay in engine units')
+units.override = {uiUnitPower = 'bhp', uiUnitPressure = 'bar'}
+check(units.label('power') == 'bhp' and units.label('pressure') == 'bar' and units.label('speed') == 'km/h', 'each unit setting is independent')
+units.override = nil
 hover = true
 local ok, err = pcall(frame)
 hover = false

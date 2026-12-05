@@ -15,7 +15,8 @@ $requiredEntries = @(
     'lua/ge/extensions/groundmodelStudio/usage.lua',
     'lua/ge/extensions/groundmodelStudio/behavior.lua',
     'lua/ge/extensions/groundmodelStudio/graphs.lua',
-    'lua/ge/extensions/groundmodelStudio/terrain.lua'
+    'lua/ge/extensions/groundmodelStudio/terrain.lua',
+    'lua/ge/extensions/groundmodelStudio/units.lua'
 )
 foreach ($entry in $requiredEntries) {
     if (-not (Test-Path -LiteralPath (Join-Path $projectRoot $entry) -PathType Leaf)) {
